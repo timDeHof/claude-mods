@@ -1,0 +1,18 @@
+{
+  "name": "tim-tools",
+  "owner": {
+    "name": "Tim DeHof"
+  },
+  "plugins": [
+    {
+      "name": "ascii-canvas",
+      "source": "./ascii-canvas",
+      "description": "Draw ASCII art on a canvas"
+    },
+    {
+      "name": "verification-ledger",
+      "source": "./verification-ledger",
+      "description": "Tracks verification evidence against Git working-tree snapshots"
+    }
+  ]
+}
