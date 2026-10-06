@@ -426,6 +426,19 @@ export const register: Register = (on) => {
     return ran;
   }).catch(($, e, next) => next(e));
 
+  // Files change outside Claude too: an editor, a pull, a branch switch.
+  // Nothing reports those, so the tree is observed again each time a prompt
+  // enters. The prompt goes in first and is not held up by Git.
+  on("prompt.submit", async ($, e, next) => {
+    const entered = await next(e);
+
+    if (entered.drop === undefined) {
+      await refreshSnapshot($).catch(() => {});
+    }
+
+    return entered;
+  }).catch(($, e, next) => next(e));
+
   on("command.run", { command: "verify-ledger" }, async ($) => {
     await $.ui.open({
       id: PANE_ID,
