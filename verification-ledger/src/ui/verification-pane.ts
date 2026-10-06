@@ -1,6 +1,7 @@
 import type { Color } from "claude-code";
 import type { CheckId } from "../core/events.ts";
 import {
+  staleReasonOf,
   statusOf,
   type CheckStatus,
   type LedgerState,
@@ -44,11 +45,17 @@ export interface LedgerFailure {
   lines: string[];
 }
 
+export interface LedgerStaleReason {
+  label: string;
+  lines: string[];
+}
+
 export interface LedgerView {
   title: string;
   snapshotLabel: string;
   rows: LedgerRow[];
   failures: LedgerFailure[];
+  stale: LedgerStaleReason[];
   untrackedLabel: string | null;
   untrackedPaths: string[];
   error: string | null;
@@ -83,6 +90,34 @@ function failuresOf(state: LedgerState): LedgerFailure[] {
   });
 }
 
+// One entry per distinct set of changes, so checks that went stale
+// together share a single list.
+function staleOf(state: LedgerState): LedgerStaleReason[] {
+  const groups = new Map<string, { labels: string[]; lines: string[] }>();
+
+  for (const { id, label } of CHECKS) {
+    const reason = staleReasonOf(state, id);
+
+    if (!reason) continue;
+
+    const lines = [
+      ...(reason.treeChanged ? ["(committed files)"] : []),
+      ...reason.paths.map(printable),
+    ];
+
+    const key = JSON.stringify(lines);
+    const group = groups.get(key) ?? { labels: [], lines };
+
+    group.labels.push(label);
+    groups.set(key, group);
+  }
+
+  return [...groups.values()].map(({ labels, lines }) => ({
+    label: `Changed since ${labels.join(", ")} ran:`,
+    lines: lines.length > 0 ? lines : ["(not identified)"],
+  }));
+}
+
 /**
  * Plain-text output for /verify-summary command. This is a simple text representation of the verification ledger state, suitable for display in a console or log.
  * @param state
@@ -97,6 +132,11 @@ export function formatLedger(state: LedgerState): string {
   for (const failure of failuresOf(state)) {
     lines.push("", failure.label);
     lines.push(...failure.lines.map((line) => `  ${line}`));
+  }
+
+  for (const reason of staleOf(state)) {
+    lines.push("", reason.label);
+    lines.push(...reason.lines.map((line) => `  ${line}`));
   }
 
   if (state.currentFingerprint) {
@@ -134,6 +174,7 @@ export function buildLedgerView(state: LedgerState): LedgerView {
       };
     }),
     failures: failuresOf(state),
+    stale: staleOf(state),
     untrackedLabel: state.currentFingerprint
       ? `Untracked files: ${state.untrackedPaths.length}`
       : null,

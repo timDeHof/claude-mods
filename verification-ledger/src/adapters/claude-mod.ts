@@ -68,6 +68,8 @@ export const register: Register = (on) => {
         type: "snapshot.observed",
         fingerprint: snapshot.fingerprint,
         untrackedPaths: snapshot.untrackedPath,
+        tree: snapshot.tree,
+        files: snapshot.files,
       });
 
       $.ui.invalidate("ui.render");
@@ -227,6 +229,24 @@ export const register: Register = (on) => {
           }),
 
           ...failure.lines.map((line) =>
+            Text({
+              children: [`  ${line}`],
+            }),
+          ),
+
+          Text({
+            children: [" "],
+          }),
+        ]),
+
+        ...view.stale.flatMap((reason) => [
+          Text({
+            color: "yellow",
+            bold: true,
+            children: [reason.label],
+          }),
+
+          ...reason.lines.map((line) =>
             Text({
               children: [`  ${line}`],
             }),

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { fingerprint, type SnapshotMaterial } from "../src/core/snapshot.ts";
+import {
+  fingerprint,
+  splitTrackedDiff,
+  type SnapshotMaterial,
+} from "../src/core/snapshot.ts";
 
 function fixture(): SnapshotMaterial {
   return {
@@ -74,5 +78,33 @@ describe("snapshot fingerprint", () => {
     };
 
     expect(await fingerprint(changed)).not.toBe(await fingerprint(original));
+  });
+});
+
+describe("splitTrackedDiff", () => {
+  it("returns one patch per file", () => {
+    const first = "diff --git a/src/a.ts b/src/a.ts\n@@ -1 +1 @@\n-1\n+2\n";
+    const second = "diff --git a/b.ts b/b.ts\ndeleted file mode 100644\n";
+
+    expect(splitTrackedDiff(first + second)).toEqual([
+      { path: "src/a.ts", patch: first },
+      { path: "b.ts", patch: second },
+    ]);
+  });
+
+  it("reads a path that contains spaces and b/", () => {
+    const patch = "diff --git a/my b/file.ts b/my b/file.ts\n";
+
+    expect(splitTrackedDiff(patch)[0]?.path).toBe("my b/file.ts");
+  });
+
+  it("reads a quoted path", () => {
+    const patch = 'diff --git "a/tab\\there.ts" "b/tab\\there.ts"\n';
+
+    expect(splitTrackedDiff(patch)[0]?.path).toBe("tab\\there.ts");
+  });
+
+  it("returns nothing for an empty diff", () => {
+    expect(splitTrackedDiff("")).toEqual([]);
   });
 });

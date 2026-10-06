@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import {
   applyEvent,
   initialState,
+  staleReasonOf,
   statusOf,
+  type LedgerState,
 } from '../src/core/verification-state.ts'
 
 describe('verification state', () => {
@@ -15,6 +17,8 @@ describe('verification state', () => {
       type: 'snapshot.observed',
       fingerprint: 'snapshot-a',
       untrackedPaths: [],
+      tree: 'tree-a',
+      files: {},
     })
 
     expect(statusOf(state, 'tests')).toBe('NOT RUN')
@@ -23,6 +27,8 @@ describe('verification state', () => {
       type: 'check.started',
       checkId: 'tests',
       fingerprint: 'snapshot-a',
+      tree: 'tree-a',
+      files: {},
       startedAt: 1000,
     })
 
@@ -33,6 +39,8 @@ describe('verification state', () => {
       checkId: 'tests',
       fingerprintAfter: 'snapshot-a',
       untrackedPaths: [],
+      tree: 'tree-a',
+      files: {},
       exitCode: 0,
       outputTail: [],
       finishedAt: 2000,
@@ -44,6 +52,8 @@ describe('verification state', () => {
       type: 'snapshot.observed',
       fingerprint: 'snapshot-b',
       untrackedPaths: [],
+      tree: 'tree-a',
+      files: {},
     })
 
     expect(statusOf(state, 'tests')).toBe('STALE')
@@ -54,6 +64,8 @@ describe('verification state', () => {
       type: 'snapshot.observed',
       fingerprint: 'snapshot-a',
       untrackedPaths: ['notes.md'],
+      tree: 'tree-a',
+      files: {},
     })
 
     expect(state.untrackedPaths).toEqual(['notes.md'])
@@ -71,6 +83,8 @@ describe('verification state', () => {
       type: 'check.started',
       checkId: 'tests',
       fingerprint: 'snapshot-a',
+      tree: 'tree-a',
+      files: {},
       startedAt: 1000,
     })
 
@@ -79,11 +93,83 @@ describe('verification state', () => {
       checkId: 'tests',
       fingerprintAfter: 'snapshot-b',
       untrackedPaths: [],
+      tree: 'tree-a',
+      files: {},
       exitCode: 0,
       outputTail: [],
       finishedAt: 2000,
     })
 
     expect(statusOf(state, 'tests')).toBe('STALE')
+  })
+
+  function checked(
+    during: Record<string, string>,
+    after: Record<string, string>,
+    tree = 'tree-a',
+  ): LedgerState {
+    let state = applyEvent(initialState(), {
+      type: 'check.started',
+      checkId: 'tests',
+      fingerprint: 'snapshot-a',
+      tree: 'tree-a',
+      files: { 'kept.ts': '1', 'edited.ts': '1', 'reverted.ts': '1' },
+      startedAt: 1000,
+    })
+
+    state = applyEvent(state, {
+      type: 'check.finished',
+      checkId: 'tests',
+      fingerprintAfter: 'snapshot-b',
+      untrackedPaths: [],
+      tree: 'tree-a',
+      files: during,
+      exitCode: 0,
+      outputTail: [],
+      finishedAt: 2000,
+    })
+
+    return applyEvent(state, {
+      type: 'snapshot.observed',
+      fingerprint: 'snapshot-c',
+      untrackedPaths: [],
+      tree,
+      files: after,
+    })
+  }
+
+  it('names the files that changed since a stale check started', () => {
+    const state = checked(
+      { 'kept.ts': '1', 'edited.ts': '1', 'reverted.ts': '1' },
+      { 'kept.ts': '1', 'edited.ts': '2', 'added.ts': '1' },
+    )
+
+    expect(staleReasonOf(state, 'tests')).toEqual({
+      paths: ['added.ts', 'edited.ts', 'reverted.ts'],
+      treeChanged: false,
+    })
+  })
+
+  it('keeps a file that changed during the run and was put back', () => {
+    const start = { 'kept.ts': '1', 'edited.ts': '1', 'reverted.ts': '1' }
+    const state = checked({ ...start, 'edited.ts': '2' }, start)
+
+    expect(staleReasonOf(state, 'tests')).toEqual({
+      paths: ['edited.ts'],
+      treeChanged: false,
+    })
+  })
+
+  it('reports a change to the committed tree', () => {
+    const start = { 'kept.ts': '1', 'edited.ts': '1', 'reverted.ts': '1' }
+
+    expect(staleReasonOf(checked(start, start, 'tree-b'), 'tests')).toEqual({
+      paths: [],
+      treeChanged: true,
+    })
+  })
+
+  it('gives no stale reason for a check that is not stale', () => {
+    expect(staleReasonOf(initialState(), 'tests')).toBeNull()
   })
 })

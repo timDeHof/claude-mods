@@ -92,6 +92,28 @@ describe("Git snapshot scope in a real repository", () => {
     expect(after.fingerprint).not.toBe(before.fingerprint);
   });
 
+  it("names edited, deleted, and oddly named files", async () => {
+    writeFileSync(join(app, "my file é.ts"), "export {};\n");
+    writeFileSync(join(app, "gone.ts"), "export {};\n");
+    await git("add", ".");
+    await git("commit", "--quiet", "-m", "Add files");
+
+    const before = await collectGitSnapshot(run, app);
+
+    writeFileSync(join(app, "index.ts"), "export const app = 2;\n");
+    writeFileSync(join(app, "my file é.ts"), "export const changed = 1;\n");
+    rmSync(join(app, "gone.ts"));
+
+    const after = await collectGitSnapshot(run, app);
+
+    expect(before.files).toEqual({});
+    expect(Object.keys(after.files).sort()).toEqual([
+      "gone.ts",
+      "index.ts",
+      "my file é.ts",
+    ]);
+  });
+
   it("lists untracked files inside the scope relative to it", async () => {
     const before = await collectGitSnapshot(run, app);
 

@@ -12,17 +12,22 @@ export type CheckStatus =
 export interface CheckRecord {
   phase: 'running' | 'finished' | 'error'
   fingerprint: string
+  tree: string
+  files: Record<string, string>
   startedAt: number
   finishedAt?: number
   exitCode?: number
   outputTail?: string[]
   changedDuringRun?: boolean
+  pathsChangedDuringRun?: string[]
   error?: string
 }
 
 export interface LedgerState {
   currentFingerprint: string | null
   untrackedPaths: string[]
+  currentTree: string | null
+  currentFiles: Record<string, string>
   snapshotError: string | null
   checks: Partial<Record<CheckId, CheckRecord>>
 }
@@ -31,9 +36,21 @@ export function initialState(): LedgerState {
   return {
     currentFingerprint: null,
     untrackedPaths: [],
+    currentTree: null,
+    currentFiles: {},
     snapshotError: null,
     checks: {},
   }
+}
+
+// Paths whose content differs between two snapshots, or that only one has.
+function changedPaths(
+  before: Record<string, string>,
+  after: Record<string, string>,
+): string[] {
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(
+    (path) => before[path] !== after[path],
+  )
 }
 
 export function applyEvent(
@@ -46,6 +63,8 @@ export function applyEvent(
         ...state,
         currentFingerprint: event.fingerprint,
         untrackedPaths: event.untrackedPaths,
+        currentTree: event.tree,
+        currentFiles: event.files,
         snapshotError: null,
       }
 
@@ -54,6 +73,8 @@ export function applyEvent(
         ...state,
         currentFingerprint: null,
         untrackedPaths: [],
+        currentTree: null,
+        currentFiles: {},
         snapshotError: event.message,
       }
 
@@ -65,6 +86,8 @@ export function applyEvent(
           [event.checkId]: {
             phase: 'running',
             fingerprint: event.fingerprint,
+            tree: event.tree,
+            files: event.files,
             startedAt: event.startedAt,
           },
         },
@@ -81,6 +104,8 @@ export function applyEvent(
         ...state,
         currentFingerprint: event.fingerprintAfter,
         untrackedPaths: event.untrackedPaths,
+        currentTree: event.tree,
+        currentFiles: event.files,
         snapshotError: null,
         checks: {
           ...state.checks,
@@ -92,6 +117,7 @@ export function applyEvent(
             finishedAt: event.finishedAt,
             changedDuringRun:
               previous.fingerprint !== event.fingerprintAfter,
+            pathsChangedDuringRun: changedPaths(previous.files, event.files),
           },
         },
       }
@@ -139,4 +165,28 @@ export function statusOf(
   }
 
   return record.exitCode === 0 ? 'PASS' : 'FAIL'
+}
+
+export interface StaleReason {
+  paths: string[]
+  treeChanged: boolean
+}
+
+export function staleReasonOf(
+  state: LedgerState,
+  checkId: CheckId,
+): StaleReason | null {
+  const record = state.checks[checkId]
+
+  if (!record || statusOf(state, checkId) !== 'STALE') return null
+
+  const paths = new Set([
+    ...(record.pathsChangedDuringRun ?? []),
+    ...changedPaths(record.files, state.currentFiles),
+  ])
+
+  return {
+    paths: [...paths].sort(),
+    treeChanged: record.tree !== state.currentTree,
+  }
 }

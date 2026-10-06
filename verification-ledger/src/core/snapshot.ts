@@ -28,6 +28,10 @@ export interface GitSnapshot {
   repositoryRoot: string;
   scope: string;
   head: string;
+  tree: string;
+  // Every file that differs from HEAD, keyed by path, with a hash of its
+  // patch (tracked) or of its content (untracked).
+  files: Record<string, string>;
   fingerprint: string;
   untrackedCount: number;
   untrackedPath: string[];
@@ -129,6 +133,8 @@ export async function collectGitSnapshot(
     await run(
       [
         "git",
+        "-c",
+        "core.quotePath=false",
         "--no-pager",
         "diff",
         "--no-ext-diff",
@@ -197,10 +203,22 @@ export async function collectGitSnapshot(
     throw new Error("HEAD changed during snapshot collection; retry");
   }
 
+  const files: GitSnapshot["files"] = {};
+
+  for (const { path, patch } of splitTrackedDiff(trackedDiff)) {
+    files[path] = await digest(patch);
+  }
+
+  for (const { path, hash } of untracked) {
+    files[path] = hash;
+  }
+
   return {
     repositoryRoot,
     scope,
     head,
+    tree,
+    files,
     untrackedCount: untracked.length,
     untrackedPath: untracked.map((f) => f.path),
     fingerprint: await fingerprint({
@@ -221,7 +239,34 @@ export async function fingerprint(material: SnapshotMaterial): Promise<string> {
     ),
   };
 
-  const bytes = new TextEncoder().encode(JSON.stringify(normalized));
+  return digest(JSON.stringify(normalized));
+}
+
+// Splits `git diff --no-renames` output into one patch per file. Without
+// renames both sides of a header name the same path, so the path is half
+// of the header: `a/<path> b/<path>`, or `"a/<path>" "b/<path>"` when Git
+// quotes it.
+export function splitTrackedDiff(
+  diff: string,
+): Array<{ path: string; patch: string }> {
+  const marker = "diff --git ";
+
+  return diff
+    .split(/^(?=diff --git )/m)
+    .filter((patch) => patch.startsWith(marker))
+    .map((patch) => {
+      const header = patch.slice(marker.length, patch.search(/\r?\n|$/));
+      const [start, wrapping] = header.startsWith('"') ? [3, 9] : [2, 5];
+
+      return {
+        path: header.slice(start, start + (header.length - wrapping) / 2),
+        patch,
+      };
+    });
+}
+
+async function digest(text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(text);
 
   const buffer = new ArrayBuffer(bytes.byteLength);
   new Uint8Array(buffer).set(bytes);

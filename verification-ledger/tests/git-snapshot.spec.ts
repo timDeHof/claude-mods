@@ -123,6 +123,27 @@ describe("Git snapshot collection", () => {
     expect(after.fingerprint).not.toBe(before.fingerprint);
   });
 
+  it("identifies each changed file by its content", async () => {
+    const { state, run } = fixture();
+    const a = "diff --git a/a.ts b/a.ts\n+1\n";
+
+    state.diff = `${a}diff --git a/b.ts b/b.ts\n+1\n`;
+    state.paths = ["new.ts"];
+    state.hashes.set("new.ts", "c".repeat(40));
+
+    const before = await collectGitSnapshot(run);
+
+    state.diff = `${a}diff --git a/b.ts b/b.ts\n+2\n`;
+
+    const after = await collectGitSnapshot(run);
+
+    expect(Object.keys(before.files).sort()).toEqual(["a.ts", "b.ts", "new.ts"]);
+    expect(before.tree).toBe("e".repeat(40));
+    expect(before.files["new.ts"]).toBe("c".repeat(40));
+    expect(after.files["a.ts"]).toBe(before.files["a.ts"]);
+    expect(after.files["b.ts"]).not.toBe(before.files["b.ts"]);
+  });
+
   it("runs every Git command in the scope directory", async () => {
     const { run, directories } = fixture();
     const snapshot = await collectGitSnapshot(run, "/fixture/project/app");

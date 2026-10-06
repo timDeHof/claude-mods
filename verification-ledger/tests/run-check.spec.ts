@@ -10,6 +10,7 @@ import type { ProcessResult, ProcessRunner } from "../src/core/snapshot.ts";
 import {
   applyEvent,
   initialState,
+  staleReasonOf,
   statusOf,
 } from "../src/core/verification-state.ts";
 
@@ -45,7 +46,7 @@ function fixture() {
       }
 
       if (options.editDuringCheck) {
-        options.diff = "edited while the check ran";
+        options.diff = "diff --git a/src/a.ts b/src/a.ts\n+edited\n";
       }
 
       return {
@@ -153,6 +154,7 @@ describe("runCheck", () => {
     await execute("typecheck");
 
     expect(statusOf(state(), "typecheck")).toBe("STALE");
+    expect(staleReasonOf(state(), "typecheck")?.paths).toEqual(["src/a.ts"]);
   });
 
   it("records ERROR when the command cannot start", async () => {

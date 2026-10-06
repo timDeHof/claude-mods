@@ -137,11 +137,15 @@ export async function runCheck(
     type: "snapshot.observed",
     fingerprint: before.fingerprint,
     untrackedPaths: before.untrackedPath,
+    tree: before.tree,
+    files: before.files,
   });
   emit({
     type: "check.started",
     checkId,
     fingerprint: before.fingerprint,
+    tree: before.tree,
+    files: before.files,
     startedAt: await now(),
   });
 
@@ -171,12 +175,10 @@ export async function runCheck(
     return { checkId, error: message };
   }
 
-  let fingerprintAfter: string;
-  let untrackedAfter: string[];
+  let after: GitSnapshot;
 
   try {
-    ({ fingerprint: fingerprintAfter, untrackedPath: untrackedAfter } =
-      await collectGitSnapshot(run, before.scope));
+    after = await collectGitSnapshot(run, before.scope);
   } catch (error) {
     // Without a fingerprint the result cannot be tied to a tree.
     const message = messageOf(error);
@@ -193,8 +195,10 @@ export async function runCheck(
   emit({
     type: "check.finished",
     checkId,
-    fingerprintAfter,
-    untrackedPaths: untrackedAfter,
+    fingerprintAfter: after.fingerprint,
+    untrackedPaths: after.untrackedPath,
+    tree: after.tree,
+    files: after.files,
     exitCode,
     outputTail,
     finishedAt: await now(),
