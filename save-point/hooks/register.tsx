@@ -112,10 +112,15 @@ async function placed($: EngineInterface, path: string, cwd: string): Promise<st
     }
 
     const name = names.pop() ?? ''
-    const beside = await $.fs.list(names.join(separator) || separator).catch(() => [])
+    const folder = names.join(separator) || separator
+    const beside = await $.fs.list(folder).catch(() => null)
+
+    // A folder that is there and cannot be read: what `name` is cannot be told.
+    if (beside === null && (await $.fs.exists(folder).catch(() => true))) return undefined
 
     // Not there by its stat, yet named in its folder: a link to nowhere too.
-    if (beside.some(entry => entry.name === name)) return undefined
+    // Letter case is not told apart, as a file system that ignores it would not.
+    if (beside?.some(entry => entry.name.toLowerCase() === name.toLowerCase())) return undefined
 
     rest.unshift(name)
   }
@@ -266,16 +271,20 @@ export const register: Register = on => {
 
   on('tool.call', { tool: ['Edit', 'Write', 'NotebookEdit'] }, async ($, e, next) => {
     const cwd = await $.session.cwd()
+    const asked = String('notebook_path' in e ? e.notebook_path : e.file_path)
+    const spelled = resolve(asked, cwd)
     const root = await realOf($, cwd)
-    const path = await placed($, String('notebook_path' in e ? e.notebook_path : e.file_path), cwd)
+    const path = await placed($, asked, cwd)
+
+    // Judged by its spelling first, which needs no answer from the file
+    // system, then by where it lands.
+    if (isOwn(spelled, cwd) || (root !== undefined && path !== undefined && isOwn(path, root))) {
+      return { deny: `Save Point keeps its copies there: ${shownOf(spelled, cwd)} is not yours to write.` }
+    }
 
     // A file whose place cannot be told is not covered. One outside the
     // project is: its copy sits in the project like any other.
     if (root === undefined || path === undefined) return next(e)
-
-    if (isOwn(path, root)) {
-      return { deny: `Save Point keeps its copies there: ${shownOf(path, root)} is not yours to write.` }
-    }
 
     // Read now, while the file is as it was. Kept only once the change has
     // happened, so a change the person refuses leaves nothing behind. A copy

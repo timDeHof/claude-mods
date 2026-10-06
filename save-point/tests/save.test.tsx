@@ -23,6 +23,9 @@ function world(on: On, files: Record<string, string> = {}) {
     // Links that are there and lead nowhere: they do not stat, and a
     // listing of their folder names them.
     dangling: [] as string[],
+    // The file system answers no stat, or no listing.
+    isBlind: false,
+    isUnlistable: false,
   }
   // Where a path lands: its spelling worked out, then its links followed.
   const at = (path: string) => {
@@ -37,8 +40,15 @@ function world(on: On, files: Record<string, string> = {}) {
 
   mock.store(on)
   on('session.cwd', () => ({ value: CWD }))
-  on('fs.exists', ($, e) => ({ value: at(e.path) in seen.files }))
+  on('fs.exists', ($, e) => {
+    const real = at(e.path)
+    const isDir = real === CWD || Object.keys(seen.files).some(file => file.startsWith(`${real}/`))
+
+    return { value: real in seen.files || isDir }
+  })
   on('fs.stat', ($, e) => {
+    if (seen.isBlind) throw new Error('EACCES')
+
     const real = at(e.path)
     const text = seen.files[real]
     const isDir = Object.keys(seen.files).some(file => file.startsWith(`${real}/`)) || real === CWD
@@ -58,6 +68,8 @@ function world(on: On, files: Record<string, string> = {}) {
     }
   })
   on('fs.list', ($, e) => {
+    if (seen.isUnlistable) throw new Error('EACCES')
+
     const folder = `${at(e.path)}/`
     const names = [...Object.keys(seen.files), ...seen.dangling]
       .filter(file => file.startsWith(folder))
@@ -337,6 +349,30 @@ test('a file that has become a link to nowhere is not written through', async ($
   await write($, 'new.txt', 'x')
 
   expect((await run($, 'savepoints')).text).not.toContain('new.txt')
+})
+
+test('the own folder is guarded when the file system answers nothing', async ($, on) => {
+  const seen = world(on)
+
+  seen.isBlind = true
+  await say($, 'poke')
+
+  expect((await write($, '.claude/save-points/01/1.json', 'x')).deny).toContain(
+    'Save Point keeps its copies there',
+  )
+  expect((await write($, 'src/a.txt', 'x')).deny).toBeUndefined()
+})
+
+test('a file is not put back when its folder cannot be read to rule a link out', async ($, on) => {
+  const seen = world(on, { 'a.txt': 'one', 'b.txt': 'uno' })
+
+  await say($, 'change it')
+  await edit($, 'a.txt', 'one', 'two')
+  delete seen.files[`${CWD}/a.txt`]
+  seen.isUnlistable = true
+
+  expect((await run($, 'undo')).text).toContain('Could not put back: a.txt.')
+  expect(seen.files[`${CWD}/a.txt`]).toBeUndefined()
 })
 
 test('the own folder is told apart from no other spelling of its name', async ($, on) => {
