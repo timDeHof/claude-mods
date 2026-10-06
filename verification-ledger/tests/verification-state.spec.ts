@@ -14,6 +14,7 @@ describe('verification state', () => {
     let state = applyEvent(initialState(), {
       type: 'snapshot.observed',
       fingerprint: 'snapshot-a',
+      untrackedPaths: [],
     })
 
     expect(statusOf(state, 'tests')).toBe('NOT RUN')
@@ -31,7 +32,9 @@ describe('verification state', () => {
       type: 'check.finished',
       checkId: 'tests',
       fingerprintAfter: 'snapshot-a',
+      untrackedPaths: [],
       exitCode: 0,
+      outputTail: [],
       finishedAt: 2000,
     })
 
@@ -40,9 +43,27 @@ describe('verification state', () => {
     state = applyEvent(state, {
       type: 'snapshot.observed',
       fingerprint: 'snapshot-b',
+      untrackedPaths: [],
     })
 
     expect(statusOf(state, 'tests')).toBe('STALE')
+  })
+
+  it('keeps the untracked paths of the latest snapshot', () => {
+    let state = applyEvent(initialState(), {
+      type: 'snapshot.observed',
+      fingerprint: 'snapshot-a',
+      untrackedPaths: ['notes.md'],
+    })
+
+    expect(state.untrackedPaths).toEqual(['notes.md'])
+
+    state = applyEvent(state, {
+      type: 'snapshot.failed',
+      message: 'git failed',
+    })
+
+    expect(state.untrackedPaths).toEqual([])
   })
 
   it('does not pass a check whose files changed during execution', () => {
@@ -57,7 +78,9 @@ describe('verification state', () => {
       type: 'check.finished',
       checkId: 'tests',
       fingerprintAfter: 'snapshot-b',
+      untrackedPaths: [],
       exitCode: 0,
+      outputTail: [],
       finishedAt: 2000,
     })
 

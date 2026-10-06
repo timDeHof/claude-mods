@@ -15,12 +15,14 @@ export interface CheckRecord {
   startedAt: number
   finishedAt?: number
   exitCode?: number
+  outputTail?: string[]
   changedDuringRun?: boolean
   error?: string
 }
 
 export interface LedgerState {
   currentFingerprint: string | null
+  untrackedPaths: string[]
   snapshotError: string | null
   checks: Partial<Record<CheckId, CheckRecord>>
 }
@@ -28,6 +30,7 @@ export interface LedgerState {
 export function initialState(): LedgerState {
   return {
     currentFingerprint: null,
+    untrackedPaths: [],
     snapshotError: null,
     checks: {},
   }
@@ -42,6 +45,7 @@ export function applyEvent(
       return {
         ...state,
         currentFingerprint: event.fingerprint,
+        untrackedPaths: event.untrackedPaths,
         snapshotError: null,
       }
 
@@ -49,6 +53,7 @@ export function applyEvent(
       return {
         ...state,
         currentFingerprint: null,
+        untrackedPaths: [],
         snapshotError: event.message,
       }
 
@@ -75,6 +80,7 @@ export function applyEvent(
       return {
         ...state,
         currentFingerprint: event.fingerprintAfter,
+        untrackedPaths: event.untrackedPaths,
         snapshotError: null,
         checks: {
           ...state.checks,
@@ -82,6 +88,7 @@ export function applyEvent(
             ...previous,
             phase: 'finished',
             exitCode: event.exitCode,
+            outputTail: event.outputTail,
             finishedAt: event.finishedAt,
             changedDuringRun:
               previous.fingerprint !== event.fingerprintAfter,

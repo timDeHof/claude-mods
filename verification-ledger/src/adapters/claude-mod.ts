@@ -1,5 +1,6 @@
 import type { Register } from "claude-code";
 
+import { parseCheckIds, runCheck } from "../core/run-check.ts";
 import { collectGitSnapshot } from "../core/snapshot.ts";
 import { applyEvent, initialState } from "../core/verification-state.ts";
 import { buildLedgerView, formatLedger } from "../ui/verification-pane.ts";
@@ -8,6 +9,7 @@ const PANE_ID = "verification-ledger";
 
 let state = initialState();
 let collecting = false;
+let running = false;
 
 export const register: Register = (on) => {
   on("session.start", async ($, e, next) => {
@@ -22,6 +24,11 @@ export const register: Register = (on) => {
     });
 
     await $.command.register({
+      name: "verify-run",
+      description: "Run typecheck, tests, and lint, or the checks named",
+    });
+
+    await $.command.register({
       name: "verify-ledger",
       description: "Open the styled Verification Ledger pane",
     });
@@ -33,8 +40,7 @@ export const register: Register = (on) => {
     return {
       text:
         "Verification Ledger scaffold loaded.\n" +
-        "Summary reflects the last explicitly collected snapshot.\n" +
-        "Verification commands are not connected yet.\n\n" +
+        "Summary reflects the last collected snapshot.\n\n" +
         formatLedger(state),
     };
   });
@@ -56,6 +62,7 @@ export const register: Register = (on) => {
       state = applyEvent(state, {
         type: "snapshot.observed",
         fingerprint: snapshot.fingerprint,
+        untrackedPaths: snapshot.untrackedPath,
       });
 
       $.ui.invalidate("ui.render");
@@ -65,7 +72,6 @@ export const register: Register = (on) => {
           `Repository: ${snapshot.repositoryRoot}`,
           `HEAD: ${snapshot.head}`,
           `Fingerprint: ${snapshot.fingerprint}`,
-          `Untracked files: ${snapshot.untrackedCount}`,
           "",
           formatLedger(state),
         ].join("\n"),
@@ -85,6 +91,55 @@ export const register: Register = (on) => {
       };
     } finally {
       collecting = false;
+    }
+  });
+
+  on("command.run", { command: "verify-run" }, async ($, e) => {
+    if (running) {
+      return {
+        text: "Verification checks are already running.",
+      };
+    }
+
+    let checkIds;
+
+    try {
+      checkIds = parseCheckIds(e.args);
+    } catch (error) {
+      return {
+        text: error instanceof Error ? error.message : String(error),
+      };
+    }
+
+    running = true;
+
+    try {
+      const lines: string[] = [];
+
+      for (const checkId of checkIds) {
+        const outcome = await runCheck(checkId, {
+          run: (argv, options) => $.process.run(argv, options),
+          cwd: () => $.session.cwd(),
+          exists: (path) => $.fs.exists(path),
+          now: () => $.clock.now(),
+          emit: (event) => {
+            state = applyEvent(state, event);
+            $.ui.invalidate("ui.render");
+          },
+        });
+
+        lines.push(
+          "error" in outcome
+            ? `${checkId}: ${outcome.error}`
+            : `${checkId}: exit ${outcome.exitCode}`,
+        );
+      }
+
+      return {
+        text: [...lines, "", formatLedger(state)].join("\n"),
+      };
+    } finally {
+      running = false;
     }
   });
 
@@ -158,6 +213,44 @@ export const register: Register = (on) => {
           children: [" "],
         }),
 
+        ...view.failures.flatMap((failure) => [
+          Text({
+            color: "red",
+            bold: true,
+            children: [failure.label],
+          }),
+
+          ...failure.lines.map((line) =>
+            Text({
+              children: [`  ${line}`],
+            }),
+          ),
+
+          Text({
+            children: [" "],
+          }),
+        ]),
+
+        ...(view.untrackedLabel
+          ? [
+              Text({
+                dimColor: true,
+                children: [view.untrackedLabel],
+              }),
+
+              ...view.untrackedPaths.map((path) =>
+                Text({
+                  dimColor: true,
+                  children: [`  ${path}`],
+                }),
+              ),
+
+              Text({
+                children: [" "],
+              }),
+            ]
+          : []),
+
         ...(view.error
           ? [
               Text({
@@ -170,11 +263,6 @@ export const register: Register = (on) => {
         Text({
           dimColor: true,
           children: [view.hint],
-        }),
-
-        Text({
-          dimColor: true,
-          children: ["Verification commands are not connected yet."],
         }),
       ],
     });

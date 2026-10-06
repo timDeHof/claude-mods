@@ -38,13 +38,33 @@ export interface LedgerRow extends StatusAppearance {
   status: CheckStatus;
 }
 
+export interface LedgerFailure {
+  id: CheckId;
+  label: string;
+  lines: string[];
+}
+
 export interface LedgerView {
   title: string;
   snapshotLabel: string;
   rows: LedgerRow[];
+  failures: LedgerFailure[];
+  untrackedLabel: string | null;
+  untrackedPaths: string[];
   error: string | null;
   hint: string;
 }
+
+function failuresOf(state: LedgerState): LedgerFailure[] {
+  return CHECKS.flatMap(({ id, label }) => {
+    const lines = state.checks[id]?.outputTail ?? [];
+
+    return statusOf(state, id) === "FAIL" && lines.length > 0
+      ? [{ id, label: `${label} output:`, lines }]
+      : [];
+  });
+}
+
 /**
  * Plain-text output for /verify-summary command. This is a simple text representation of the verification ledger state, suitable for display in a console or log.
  * @param state
@@ -55,6 +75,16 @@ export function formatLedger(state: LedgerState): string {
     const status = statusOf(state, id);
     return `${label.padEnd(12)} ${status}`;
   });
+
+  for (const failure of failuresOf(state)) {
+    lines.push("", failure.label);
+    lines.push(...failure.lines.map((line) => `  ${line}`));
+  }
+
+  if (state.currentFingerprint) {
+    lines.push("", `Untracked files: ${state.untrackedPaths.length}`);
+    lines.push(...state.untrackedPaths.map((path) => `  ${path}`));
+  }
 
   if (state.snapshotError) {
     lines.push(`Snapshot error: ${state.snapshotError}`);
@@ -69,7 +99,7 @@ export function formatLedger(state: LedgerState): string {
  * @param state
  * @returns
  */
-export function buildLedgerView(state: LedgerState) {
+export function buildLedgerView(state: LedgerState): LedgerView {
   return {
     title: "Verification Ledger",
     snapshotLabel: state.currentFingerprint
@@ -85,7 +115,12 @@ export function buildLedgerView(state: LedgerState) {
         ...STATUS_APPEARANCE[status],
       };
     }),
+    failures: failuresOf(state),
+    untrackedLabel: state.currentFingerprint
+      ? `Untracked files: ${state.untrackedPaths.length}`
+      : null,
+    untrackedPaths: state.untrackedPaths,
     error: state.snapshotError,
-    hint: "/verify-snapshot to refresh • /verify-summary for text",
+    hint: "/verify-run to run checks • /verify-snapshot to refresh • /verify-summary for text",
   };
 }

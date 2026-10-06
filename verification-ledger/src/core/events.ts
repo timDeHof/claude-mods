@@ -4,6 +4,7 @@ export type LedgerEvent =
   | {
       type: 'snapshot.observed'
       fingerprint: string
+      untrackedPaths: string[]
     }
   | {
       type: 'snapshot.failed'
@@ -19,7 +20,9 @@ export type LedgerEvent =
       type: 'check.finished'
       checkId: CheckId
       fingerprintAfter: string
+      untrackedPaths: string[]
       exitCode: number
+      outputTail: string[]
       finishedAt: number
     }
   | {
