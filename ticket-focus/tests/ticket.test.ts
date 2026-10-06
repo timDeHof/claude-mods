@@ -1,7 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { brief, visible } from '../hooks/focus'
+import { brief } from '../hooks/core/prompts'
+import { visible } from '../hooks/core/text'
 import type { Ticket } from '../types'
 
 type Engine = Parameters<TestBody>[0]
