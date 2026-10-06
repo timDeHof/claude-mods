@@ -13,6 +13,11 @@
       "name": "verification-ledger",
       "source": "./verification-ledger",
       "description": "Tracks verification evidence against Git working-tree snapshots"
+    },
+    {
+      "name": "ticket-focus",
+      "source": "./ticket-focus",
+      "description": "Keeps the agent on the ticket the person accepted"
     }
   ]
 }
