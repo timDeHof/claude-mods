@@ -61,13 +61,26 @@ export function globsOf(text: string): string[] {
   return text.trim().split(/\s+/).filter(Boolean)
 }
 
-// What a submitted scope does to what is held: it accepts a pending ticket
-// with those globs, else changes the globs of the accepted one.
-export function settle(globs: string[]): (held: Focus) => Focus {
+// A press or a submit acts on the ticket it was drawn for, named by its
+// mark. When what is held has changed since the drawing, nothing happens and
+// the redraw shows what is there now: the person never accepts, discards or
+// widens a ticket other than the one they read.
+type Change = (held: Focus) => Focus
+
+export function acceptDrawn(mark: string, globs: string[]): Change {
   return held =>
-    held.pending !== null
-      ? { pending: null, accepted: held.pending, scope: globs }
-      : held.accepted !== null
-        ? { ...held, scope: globs }
-        : held
+    held.pending?.mark === mark ? { pending: null, accepted: held.pending, scope: globs } : held
+}
+
+export function discardDrawn(mark: string): Change {
+  return held => (held.pending?.mark === mark ? { ...held, pending: null } : held)
+}
+
+export function rescopeDrawn(mark: string, globs: string[]): Change {
+  return held => (held.accepted?.mark === mark ? { ...held, scope: globs } : held)
+}
+
+export function clearDrawn(mark: string): Change {
+  return held =>
+    held.accepted?.mark === mark ? { pending: held.pending, accepted: null, scope: [] } : held
 }

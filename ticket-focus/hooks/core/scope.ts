@@ -9,12 +9,19 @@ function toPattern(glob: string): RegExp {
   return new RegExp(`^${source}$`)
 }
 
+// A file named by its id on a macOS volume: it has no path to judge.
+export function isVolumeId(path: string): boolean {
+  return /^\/\.vol(\/|$)/i.test(path)
+}
+
 // A spelling no file system call can place: drive-relative, a network or
-// device path, or a name that is empty, a dot name or itself a drive.
+// device path, a file named by its id on a macOS volume, or a name that is
+// empty, a dot name or itself a drive.
 export function isUnplaceable(path: string): boolean {
   const name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
 
   return (
+    isVolumeId(path) ||
     /^[A-Za-z]:(?![\\/])/.test(path) ||
     /^[\\/][\\/]/.test(path) ||
     /^[A-Za-z]:/.test(name) ||
@@ -38,10 +45,16 @@ export type Placement =
   | { where: 'unclear' }
 
 // Where `real` lies against `root`, both as the file system resolved them.
+// A root written with a drive separates with either slash; under any other
+// root a backslash is a character of a name that another reader would take
+// for a separator, so such a path is never placed for certain.
 export function within(root: string, real: string): Placement {
-  const base = root.normalize('NFC').replace(/\/+$/, '')
-  const path = real.normalize('NFC')
+  const hasDrive = !root.startsWith('/')
+  const slashed = (path: string) => (hasDrive ? path.replace(/\\/g, '/') : path)
+  const base = slashed(root.normalize('NFC')).replace(/\/+$/, '')
+  const path = slashed(real.normalize('NFC'))
 
+  if (!hasDrive && path.includes('\\')) return { where: 'unclear' }
   if (!fold(path).startsWith(`${fold(base)}/`)) return { where: 'outside' }
 
   return fold(path.slice(0, base.length + 1)) === `${fold(base)}/`

@@ -2,7 +2,16 @@ import { atom, read, update } from 'claude-code'
 import type { On } from 'claude-code'
 
 import { visible } from '../core/text'
-import { EMPTY, gateLine, globsOf, label, settle } from '../core/ticket'
+import {
+  EMPTY,
+  acceptDrawn,
+  clearDrawn,
+  discardDrawn,
+  gateLine,
+  globsOf,
+  label,
+  rescopeDrawn,
+} from '../core/ticket'
 
 // The pending and the accepted ticket and the globs edits are held to. Each
 // file that reads it names it here: the validator reads a reference only in
@@ -35,6 +44,8 @@ export function pane(on: On): void {
     }
 
     const isPending = now.pending !== null
+    // What this drawing's controls act on: see acceptDrawn.
+    const drawn = ticket.mark
     const state = isPending ? 'pending' : 'accepted'
     let mark = null
     let scope = <Text dimColor>{gateLine(now.scope)}</Text>
@@ -55,7 +66,9 @@ export function pane(on: On): void {
           placeholder="globs, separated by spaces (none: edits not gated)"
           value={now.scope.join(' ')}
           submitLabel={isPending ? 'Accept ticket' : 'Change scope'}
-          onSubmit={value => update($, focus, settle(globsOf(value)))}
+          onSubmit={value =>
+            update($, focus, (isPending ? acceptDrawn : rescopeDrawn)(drawn, globsOf(value)))
+          }
         />
       )
     }
@@ -77,10 +90,10 @@ export function pane(on: On): void {
             <Button
               key="discard"
               label="Discard"
-              onPress={() => update($, focus, held => ({ ...held, pending: null }))}
+              onPress={() => update($, focus, discardDrawn(drawn))}
             />
           ) : (
-            <Button key="clear" label="Clear ticket" onPress={() => update($, focus, () => EMPTY)} />
+            <Button key="clear" label="Clear ticket" onPress={() => update($, focus, clearDrawn(drawn))} />
           )}
         </Box>
       </Box>

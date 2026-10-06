@@ -4,6 +4,7 @@ import type { TestBody } from 'claude-code/testing'
 import { brief } from '../hooks/core/prompts'
 import { within } from '../hooks/core/scope'
 import { visible } from '../hooks/core/text'
+import { acceptDrawn, clearDrawn, discardDrawn, rescopeDrawn, textTicket } from '../hooks/core/ticket'
 import type { Ticket } from '../types'
 
 type Engine = Parameters<TestBody>[0]
@@ -39,6 +40,8 @@ function world(on: On) {
     opened: [] as unknown[],
     // Paths that lead nowhere, and the links a directory holds.
     missing: [] as string[],
+    // Links that are there and point at nothing: they stat, and land nowhere.
+    dangling: [] as string[],
     links: {} as Record<string, string[]>,
   }
 
@@ -60,6 +63,10 @@ function world(on: On) {
     )
 
     if (isMissing) throw new Error('ENOENT')
+
+    if (seen.dangling.includes(real)) {
+      return { value: { kind: 'other' as const, size: 0, mtimeMs: 0, isLink: true } }
+    }
 
     for (const [link, target] of LINKS) {
       if (real === link || real.startsWith(`${link}/`)) real = target + real.slice(link.length)
@@ -642,4 +649,72 @@ test('the desktop band opens the pane', async ($, on) => {
   await desktop.press({ key: 'details' })
   expect(seen.opened).toEqual([{ id: 'ticket-focus', title: 'Ticket' }])
   await desktop.unmount()
+})
+
+test('a link that points at nothing is refused however the folder lists it', async ($, on) => {
+  const seen = world(on)
+  await ticket($, 'Retry uploads')
+  await ticket($, 'accept src/**')
+
+  seen.dangling = [`${CWD}/src/later.ts`, `${CWD}/src/gone`]
+
+  const write = (file_path: string) => $.tool.call({ tool: 'Write', file_path, content: 'x' })
+
+  expect((await write(`${CWD}/src/later.ts`)).deny).toContain('cannot be placed')
+
+  seen.missing = [`${CWD}/src/gone/`]
+  expect((await write(`${CWD}/src/gone/deep/file.ts`)).deny).toContain('cannot be placed')
+  expect(seen.ran).toEqual([])
+})
+
+test('a spelling the file system reads another way is refused', async ($, on) => {
+  const seen = world(on)
+  await ticket($, 'Retry uploads')
+  await ticket($, 'accept src*')
+
+  const edit = (file_path: string) =>
+    $.tool.call({ tool: 'Edit', file_path, old_string: 'a', new_string: 'b' })
+
+  // A backslash is a name's own character here and a separator elsewhere.
+  expect((await edit(`${CWD}/src\\..\\docs\\x.md`)).deny).toContain('cannot be')
+  // A file reached by its id on the volume has no path to judge.
+  expect((await edit('/.vol/16777234/4242')).deny).toContain('cannot be placed')
+  expect(seen.ran).toEqual([])
+})
+
+test('a root written with backslashes is still a root', () => {
+  expect(within('C:\\proj', 'C:\\proj\\docs\\a.md')).toEqual({ where: 'inside', path: 'docs/a.md' })
+  expect(within('C:\\proj', 'c:\\Proj/src/a.ts')).toEqual({ where: 'inside', path: 'src/a.ts' })
+  expect(within('C:\\proj', 'C:\\projects\\a.md')).toEqual({ where: 'outside' })
+  expect(within('/fixture/project', '/fixture/project/src\\a.ts')).toEqual({ where: 'unclear' })
+})
+
+test('a press acts on the ticket it was drawn for, or on nothing', () => {
+  const seenTicket = textTicket('Retry uploads')
+  const swapped = textTicket('Delete the repository')
+  const drawn = seenTicket.mark
+
+  // The person read one pending ticket and another took its place.
+  const replaced = { pending: swapped, accepted: null, scope: [] }
+
+  expect(acceptDrawn(drawn, ['**'])(replaced)).toBe(replaced)
+  expect(discardDrawn(drawn)(replaced)).toBe(replaced)
+
+  // The person was changing the scope of the accepted ticket and a pending
+  // one arrived: the submit must not accept it.
+  const arrived = { pending: swapped, accepted: seenTicket, scope: ['src/**'] }
+
+  expect(rescopeDrawn(drawn, ['**'])(arrived)).toEqual({ ...arrived, scope: ['**'] })
+  expect(rescopeDrawn(swapped.mark, ['**'])(arrived)).toBe(arrived)
+  expect(clearDrawn(drawn)(arrived)).toEqual({ pending: swapped, accepted: null, scope: [] })
+  expect(clearDrawn(swapped.mark)(arrived)).toBe(arrived)
+
+  const pending = { pending: seenTicket, accepted: null, scope: [] }
+
+  expect(acceptDrawn(drawn, ['src/**'])(pending)).toEqual({
+    pending: null,
+    accepted: seenTicket,
+    scope: ['src/**'],
+  })
+  expect(discardDrawn(drawn)(pending)).toEqual({ pending: null, accepted: null, scope: [] })
 })

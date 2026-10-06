@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { On } from 'claude-code'
 
-import { EMPTY, PANE, gateLine, label } from '../core/ticket'
+import { EMPTY, PANE, acceptDrawn, discardDrawn, gateLine, label } from '../core/ticket'
 
 // The pending and the accepted ticket and the globs edits are held to. Each
 // file that reads it names it here: the validator reads a reference only in
@@ -32,18 +32,12 @@ export function band(on: On): void {
             key="accept"
             label="Accept"
             variant="primary"
-            onPress={() =>
-              update($, focus, held =>
-                held.pending === null
-                  ? held
-                  : { pending: null, accepted: held.pending, scope: [] },
-              )
-            }
+            onPress={() => update($, focus, acceptDrawn(ticket.mark, []))}
           />
           <Button
             key="discard"
             label="Discard"
-            onPress={() => update($, focus, held => ({ ...held, pending: null }))}
+            onPress={() => update($, focus, discardDrawn(ticket.mark))}
           />
           {details}
         </Box>
