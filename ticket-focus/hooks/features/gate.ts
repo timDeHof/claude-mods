@@ -1,7 +1,7 @@
 import { atom, read } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
-import { isInScope, isUnplaceable, within } from '../core/scope'
+import { fold, isInScope, isUnplaceable, within } from '../core/scope'
 import { EMPTY } from '../core/ticket'
 
 // The pending and the accepted ticket and the globs edits are held to. Each
@@ -18,8 +18,8 @@ async function realPath($: EngineInterface, path: string): Promise<string | unde
 }
 
 // Where a path lands once links are followed, or undefined when it cannot be
-// placed: the file when it is there, else its folder and the name, since a
-// Write may name a file not there yet.
+// placed. A Write may name a file, and folders, not there yet: those are
+// placed under the nearest folder that is there.
 async function placed($: EngineInterface, path: string): Promise<string | undefined> {
   if (isUnplaceable(path)) return undefined
 
@@ -27,10 +27,34 @@ async function placed($: EngineInterface, path: string): Promise<string | undefi
 
   if (own !== undefined) return own
 
-  const cut = path.lastIndexOf('/')
-  const folder = await realPath($, cut < 0 ? '.' : path.slice(0, cut + 1))
+  const tail: string[] = []
+  let head = path
 
-  return folder === undefined ? undefined : `${folder.replace(/\/$/, '')}/${path.slice(cut + 1)}`
+  for (;;) {
+    const cut = head.lastIndexOf('/')
+    const name = head.slice(cut + 1)
+    const folder = cut < 0 ? '.' : cut === 0 ? '/' : head.slice(0, cut)
+
+    // Past a folder that is not there, only plain names can be placed.
+    if (name === '' || name === '.' || name === '..') return undefined
+
+    tail.unshift(name)
+
+    const real = await realPath($, folder)
+
+    if (real !== undefined) {
+      // A name the folder holds and that still leads nowhere is a link the
+      // tool would follow to wherever it points.
+      const held = await $.fs.list(folder).catch(() => undefined)
+      const isHeld = held === undefined || held.some(one => fold(one.name) === fold(name))
+
+      return isHeld ? undefined : `${real.replace(/\/$/, '')}/${tail.join('/')}`
+    }
+
+    if (cut <= 0) return undefined
+
+    head = folder
+  }
 }
 
 // Edits outside the globs accepted with the ticket are refused.
@@ -52,13 +76,21 @@ export function gate(on: On): void {
       }
     }
 
-    const path = within(root, real)
+    const at = within(root, real)
 
     // Files outside the session's directory are not the gate's to judge.
-    if (path === null || isInScope(scope, path)) return next(e)
+    if (at.where === 'outside') return next(e)
+
+    if (at.where === 'unclear') {
+      return {
+        deny: `ticket-focus: ${target} cannot be told apart from a path outside the scope accepted with the ticket. ${ASK}`,
+      }
+    }
+
+    if (isInScope(scope, at.path)) return next(e)
 
     return {
-      deny: `ticket-focus: ${path} is outside the scope accepted with the ticket (${scope.join(', ')}). ${ASK} They can widen the scope with /ticket scope.`,
+      deny: `ticket-focus: ${at.path} is outside the scope accepted with the ticket (${scope.join(', ')}). ${ASK} They can widen the scope with /ticket scope.`,
     }
   }).catch(($, e, next) =>
     next.called ? next(e) : { deny: 'ticket-focus: its scope guard failed.' },

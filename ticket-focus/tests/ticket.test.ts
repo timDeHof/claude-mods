@@ -2,6 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
 import { brief } from '../hooks/core/prompts'
+import { within } from '../hooks/core/scope'
 import { visible } from '../hooks/core/text'
 import type { Ticket } from '../types'
 
@@ -33,6 +34,9 @@ function world(on: On) {
     systems: [] as string[],
     spawned: [] as string[],
     review: 'OK',
+    // Paths that lead nowhere, and the links a directory holds.
+    missing: [] as string[],
+    links: {} as Record<string, string[]>,
   }
 
   on('session.cwd', () => ({ value: CWD }))
@@ -48,8 +52,11 @@ function world(on: On) {
     }
 
     let real = `/${parts.join('/')}`
+    const isMissing = [MISSING, ...seen.missing].some(
+      gone => real.startsWith(gone) || absolute.startsWith(gone),
+    )
 
-    if (real.startsWith(MISSING)) throw new Error('ENOENT')
+    if (isMissing) throw new Error('ENOENT')
 
     for (const [link, target] of LINKS) {
       if (real === link || real.startsWith(`${link}/`)) real = target + real.slice(link.length)
@@ -65,6 +72,15 @@ function world(on: On) {
       },
     }
   })
+  on('fs.list', ($, e) => ({
+    value: (seen.links[e.path ?? CWD] ?? []).map(name => ({
+      name,
+      kind: 'other' as const,
+      size: 0,
+      mtimeMs: 0,
+      isLink: true,
+    })),
+  }))
   on('process.run', () => ({
     value: {
       exitCode: 0,
@@ -492,9 +508,45 @@ test('a path is judged by where it lands, not by how it is spelled', async ($, o
   expect((await edit('/alias/project/docs/readme.md')).deny).toContain('docs/readme.md is outside')
   expect((await edit('/FIXTURE/Project/docs/readme.md')).deny).toContain('docs/readme.md is outside')
   // A path that cannot be placed.
-  expect((await edit('/nowhere/deep/file.md')).deny).toContain('cannot be placed')
   expect((await edit('//server/share/file.md')).deny).toContain('cannot be placed')
 
   expect((await edit('/alias/project/src/client.ts')).deny).toBeUndefined()
-  expect(seen.ran).toEqual(['Edit'])
+  // New folders outside the project are outside it: not the gate's to judge.
+  expect((await edit('/nowhere/deep/file.md')).deny).toBeUndefined()
+  expect(seen.ran).toEqual(['Edit', 'Edit'])
+})
+
+test('a file not there yet is judged by the folder it will land in', async ($, on) => {
+  const seen = world(on)
+  await ticket($, 'Retry uploads')
+  await ticket($, 'accept src/**')
+
+  const write = (file_path: string) => $.tool.call({ tool: 'Write', file_path, content: 'x' })
+
+  seen.missing = [`${CWD}/src/new`, `${CWD}/docs/new`, `${CWD}/src/dangling.ts`]
+  seen.links = { [`${CWD}/src`]: ['Dangling.ts'] }
+
+  // New folders under the scope, and under what is outside it.
+  expect((await write(`${CWD}/src/new/deep/file.ts`)).deny).toBeUndefined()
+  expect((await write(`${CWD}/docs/new/deep/file.md`)).deny).toContain(
+    'docs/new/deep/file.md is outside',
+  )
+  // A link that leads nowhere yet: the tool would follow it.
+  expect((await write(`${CWD}/src/dangling.ts`)).deny).toContain('cannot be placed')
+  // The engine resolves `..` by spelling before the path is looked up.
+  expect((await write(`${CWD}/src/new/../../docs/file.md`)).deny).toContain(
+    'docs/file.md is outside',
+  )
+  expect(seen.ran).toEqual(['Write'])
+})
+
+test('a root spelled at another length is never read as a shorter path', () => {
+  // Folded, the two roots are the same text; as written, one is longer.
+  expect(within('/i\u0307p', '/\u0130p/xsrc/a.ts')).not.toEqual({ where: 'inside', path: 'src/a.ts' })
+  expect(within('/i\u0307p', '/\u0130p/xsrc/a.ts').where).not.toBe('outside')
+  expect(within('/fixture/project', '/Fixture/Project/src/a.ts')).toEqual({
+    where: 'inside',
+    path: 'src/a.ts',
+  })
+  expect(within('/fixture/project', '/fixture/projects/a.ts')).toEqual({ where: 'outside' })
 })

@@ -25,18 +25,28 @@ export function isUnplaceable(path: string): boolean {
 }
 
 // One directory has several spellings where the file system ignores case or
-// normalizes Unicode, so a prefix is compared with both folded.
-function fold(path: string): string {
+// normalizes Unicode, so names are compared folded.
+export function fold(path: string): string {
   return path.normalize('NFC').toLowerCase()
 }
 
-// `real` relative to `root`, both as the file system resolved them, or null
-// when it lies outside.
-export function within(root: string, real: string): string | null {
+export type Placement =
+  | { where: 'outside' }
+  | { where: 'inside'; path: string }
+  // Under the root by its folded spelling, but written at another length: no
+  // cut of it is the path below the root for certain.
+  | { where: 'unclear' }
+
+// Where `real` lies against `root`, both as the file system resolved them.
+export function within(root: string, real: string): Placement {
   const base = root.normalize('NFC').replace(/\/+$/, '')
   const path = real.normalize('NFC')
 
-  return fold(path).startsWith(`${fold(base)}/`) ? path.slice(base.length + 1) : null
+  if (!fold(path).startsWith(`${fold(base)}/`)) return { where: 'outside' }
+
+  return fold(path.slice(0, base.length + 1)) === `${fold(base)}/`
+    ? { where: 'inside', path: path.slice(base.length + 1) }
+    : { where: 'unclear' }
 }
 
 // A glob matches as written; one naming a directory covers what is under it.
