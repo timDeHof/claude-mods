@@ -143,6 +143,22 @@ async function writeOwn($: EngineInterface, root: string, path: string, text: st
   return true
 }
 
+// What the file that hides the copies from Git holds: every name in the folder.
+const IGNORE = '*\n'
+
+// Whether Git is told to ignore the copies' folder, telling it when it is
+// not. A copy may be of a file from outside the project, and none joins a
+// folder Git would pick up.
+async function isIgnored($: EngineInterface, root: string): Promise<boolean> {
+  const path = ignoreOf(root)
+
+  // Git reads no rules through a link.
+  if ((await placed($, path, root)) !== path) return false
+  if ((await $.fs.read(path).catch(() => null)) === IGNORE) return true
+
+  return writeOwn($, root, path, IGNORE)
+}
+
 // A file as it stands before a change: its text, null when it is not there
 // yet, or `uncopyable` when no copy could put it back.
 type Before = { text: string | null } | 'uncopyable'
@@ -182,7 +198,7 @@ async function keep($: EngineInterface, root: string, path: string, was: Before)
   }
 
   if (was.text !== null && added.file.backup !== null) {
-    if (!(await $.fs.exists(ignoreOf(root)))) await writeOwn($, root, ignoreOf(root), '*\n')
+    if (!(await isIgnored($, root))) throw new Error('Git cannot be told to ignore the copies')
 
     const isKept = await writeOwn($, root, added.file.backup, packed(added.file, was.text))
 
@@ -268,7 +284,7 @@ export const register: Register = on => {
     if (isSaves(kept)) {
       await update($, saves, now =>
         now.points.length === 0 && now.next === 1
-          ? { ...kept, open: null, pending: null, put: null, missed: null }
+          ? { ...kept, open: null, pending: null, put: null, missed: null, owed: null }
           : now,
       )
     }
@@ -381,6 +397,14 @@ export const register: Register = on => {
         <Button key="undo" label={label} variant="primary" onPress={() => rewind($, drawn)} />
       )
 
+    // The rewind that left files owed is the one tried again: the newest
+    // point may be a later one than it went back to.
+    const owed = now.owed ?? drawn
+    const again =
+      owed === undefined ? null : (
+        <Button key="undo" label="⏪ Try again" variant="primary" onPress={() => rewind($, owed)} />
+      )
+
     // What the last Undo did, until the next turn. Files it could not put
     // back are still owed, and the button tries them again.
     if (hasNews || target === null) {
@@ -407,7 +431,7 @@ export const register: Register = on => {
                 {missed}
               </Text>
             )}
-            {missed !== null && undo('⏪ Try again')}
+            {missed !== null && again}
             {history}
           </Box>
           {below}

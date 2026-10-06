@@ -621,3 +621,64 @@ test('the bar is drawn with the bar of the plugin beneath, not in its place', as
     await ui.unmount()
   }
 })
+
+// F1
+test('a folder Git is not told to ignore is told before a copy joins it', async ($, on) => {
+  const seen = world(on, { 'a.txt': 'one', '.claude/save-points/.gitignore': '' })
+
+  await begin($, 'first')
+  await edit($, 'a.txt', 'one', 'two')
+
+  expect(seen.files[`${CWD}/.claude/save-points/.gitignore`]).toBe('*\n')
+  expect(unpacked(seen.files[backupOf(CWD, 1, 1)] ?? '')).toBe('one')
+})
+
+// F1
+test('no copy is kept in a folder Git cannot be told to ignore', async ($, on) => {
+  const seen = world(on, { 'a.txt': 'one' })
+
+  // The file that hides the folder is a link: Git reads no rules through one.
+  seen.files['/elsewhere/rules'] = '*\n'
+  seen.links.push([`${CWD}/.claude/save-points/.gitignore`, '/elsewhere/rules'])
+  await begin($, 'first')
+  await edit($, 'a.txt', 'one', 'two')
+
+  expect(seen.files[`${CWD}/a.txt`]).toBe('two')
+  expect(seen.files[backupOf(CWD, 1, 1)]).toBeUndefined()
+  expect(seen.toasts.at(-1)).toContain('could not copy a.txt')
+  expect((await run($, 'savepoints')).text).toContain('No save points yet.')
+})
+
+// F2
+test('Try again goes back to the point the rewind was for, not the newest', async ($, on) => {
+  const seen = world(on, { 'a.txt': 'one' })
+  const pane = await $.ui.mount({ plugin: 'save-point', surface: 'terminal', ...PANE })
+
+  await begin($, 'first')
+  await edit($, 'a.txt', 'one', 'two')
+  await begin($, 'second')
+  await edit($, 'a.txt', 'two', 'three')
+
+  const copy = backupOf(CWD, 1, 1)
+  const made = seen.files[copy] ?? ''
+
+  seen.files[copy] = JSON.stringify({ path: `${CWD}/a.txt`, text: 'planted' })
+  await pane.press({ key: 'rewind-1' })
+  await pane.unmount()
+
+  expect(seen.files[`${CWD}/a.txt`]).toBe('three')
+
+  seen.files[copy] = made
+
+  const ui = await $.ui.mount({ plugin: 'save-point', surface: 'terminal', ...BAND })
+
+  expect((await ui.find({ key: 'undo' }))?.props.label).toBe('⏪ Try again')
+
+  await ui.press({ key: 'undo' })
+
+  // As it was when the first message was sent, which is what was asked for.
+  expect(seen.files[`${CWD}/a.txt`]).toBe('one')
+  expect(await ui.find({ type: 'Text', text: '✗ Could not put back' })).toBeUndefined()
+  expect((await run($, 'undo')).text).toBe('Nothing to undo.')
+  await ui.unmount()
+})

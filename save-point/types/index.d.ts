@@ -36,6 +36,9 @@ export type Saves = {
   put: string | null
   // What the last Undo could not put back. Those files stay in their points.
   missed: string | null
+  // The point that Undo was going back to, which Try again goes back to.
+  // Absent in a list kept from before it was part of one.
+  owed?: number | null
 }
 
 declare module 'claude-code' {

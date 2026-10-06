@@ -9,6 +9,7 @@ export const EMPTY: Saves = {
   pending: null,
   put: null,
   missed: null,
+  owed: null,
 }
 
 const LABEL_LIMIT = 60
@@ -93,7 +94,14 @@ export function targetOf(saves: Saves): SavePoint | null {
 
 // A turn began: its changes start a point of their own.
 export function began(saves: Saves, prompt: string): Saves {
-  return { ...saves, pending: labelOf(prompt) || null, open: null, put: null, missed: null }
+  return {
+    ...saves,
+    pending: labelOf(prompt) || null,
+    open: null,
+    put: null,
+    missed: null,
+    owed: null,
+  }
 }
 
 export function isCovered(saves: Saves, path: string): boolean {
@@ -190,6 +198,7 @@ export function rewound(
     open: null,
     put,
     missed: failed.length === 0 ? null : filesLine(failed),
+    owed: failed.length === 0 ? null : id,
   }
 }
 
