@@ -11,6 +11,7 @@ function fakeRepository(on: Parameters<Parameters<typeof test>[1]>[1]) {
     diff: '',
     snapshots: 0,
     cwd: '/fixture/project',
+    drop: undefined as string | undefined,
     gitDirectories: [] as Array<string | undefined>,
   }
 
@@ -42,6 +43,10 @@ function fakeRepository(on: Parameters<Parameters<typeof test>[1]>[1]) {
 
     return ok('')
   })
+
+  on('prompt.submit', ($, e) =>
+    world.drop === undefined ? { text: e.text } : { drop: world.drop },
+  )
 
   on('tool.call', { tool: 'Edit' }, () => ({ result: {}, text: 'edited' }))
 
@@ -109,6 +114,49 @@ test('an automatic snapshot stays in the directory that was asked for', async ($
 
   expect(world.gitDirectories.length).toBeGreaterThan(0)
   expect([...new Set(world.gitDirectories)]).toEqual(['/fixture/project'])
+})
+
+const prompt = {
+  text: 'do the tests pass?',
+  wait: false,
+  origin: { kind: 'composer' },
+} as const
+
+test('a prompt marks passed checks stale after an edit made outside Claude', async ($, on) => {
+  const world = fakeRepository(on)
+
+  const ran = await $.command.run({ command: 'verify-run', args: '' })
+  expect(ran.text).toContain('Tests        PASS')
+
+  world.diff = 'diff --git a/src/a.ts b/src/a.ts\n+2\n'
+  const entered = await $.prompt.submit(prompt)
+
+  expect(entered.text).toBe(prompt.text)
+
+  // Read from session state, since a status command or tool would refresh.
+  const summary = await $.command.run({ command: 'verify-summary', args: '' })
+  expect(summary.text).toContain('Tests        STALE')
+  expect(summary.text).toContain('  src/a.ts')
+})
+
+test('a prompt runs no Git before a snapshot has been asked for', async ($, on) => {
+  const world = fakeRepository(on)
+
+  await $.prompt.submit(prompt)
+
+  expect(world.gitDirectories).toEqual([])
+})
+
+test('a prompt that is dropped collects no snapshot', async ($, on) => {
+  const world = fakeRepository(on)
+
+  await $.command.run({ command: 'verify-snapshot', args: '' })
+  const before = world.snapshots
+  world.drop = 'blocked'
+
+  await $.prompt.submit(prompt)
+
+  expect(world.snapshots).toBe(before)
 })
 
 test('the ledger is written to session state, where a reload keeps it', async ($, on) => {
