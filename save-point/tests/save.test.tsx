@@ -682,3 +682,30 @@ test('Try again goes back to the point the rewind was for, not the newest', asyn
   expect((await run($, 'undo')).text).toBe('Nothing to undo.')
   await ui.unmount()
 })
+
+test('a rewind past where a file was created puts back its oldest copy', async ($, on) => {
+  const seen = world(on, {})
+  const ui = await $.ui.mount({ plugin: 'save-point', surface: 'terminal', ...PANE })
+
+  await begin($, 'create it')
+  await write($, 'a.txt', 'ten')
+  await write($, 'b.txt', 'kept')
+  await begin($, 'change it')
+  await edit($, 'a.txt', 'ten', 'twenty')
+  await begin($, 'change it again')
+  await edit($, 'a.txt', 'twenty', 'thirty')
+
+  expect((await run($, 'undo')).text).toBe('Put it back: a.txt.')
+  expect(seen.files[`${CWD}/a.txt`]).toBe('twenty')
+
+  await ui.press({ key: 'rewind-1' })
+
+  // The file stays, as it was first written: the oldest copy made of it.
+  expect(seen.files[`${CWD}/a.txt`]).toBe('ten')
+  // A new file with no later copy is left as it is.
+  expect(seen.files[`${CWD}/b.txt`]).toBe('kept')
+  expect(seen.toasts.at(-1)).toBe('Save Point left new files in place: a.txt, b.txt')
+  expect(await ui.find({ key: 'rewind-2' })).toBeUndefined()
+  expect((await run($, 'undo')).text).toBe('Nothing to undo.')
+  await ui.unmount()
+})
