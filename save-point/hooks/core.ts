@@ -66,6 +66,9 @@ export const ignoreOf = (cwd: string): string => resolve('.claude/save-points/.g
 const isUnder = (path: string, folder: string, cwd: string): boolean =>
   path === folder || path.startsWith(`${folder}${separatorOf(cwd)}`)
 
+// Whether `path` is in the project `root`. Both as they land, links followed.
+export const isInside = (path: string, root: string): boolean => isUnder(path, root, root)
+
 // Whether `path` is one of the mod's own files, which the agent may not write.
 // Letter case is not told apart: a file system that ignores it would not.
 export const isOwn = (path: string, cwd: string): boolean =>

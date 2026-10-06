@@ -110,7 +110,8 @@ function world(on: On, files: Record<string, string> = {}) {
 
     // The tools' arguments, read as the test wrote them.
     const given = e as unknown as Record<string, string>
-    const path = at(given.file_path ?? '')
+    // A relative path is read from where the session runs now.
+    const path = at(resolve(given.file_path ?? '', seen.cwd))
 
     if (path.includes('refused')) return { deny: 'not allowed' }
 
@@ -414,7 +415,7 @@ test('the agent may not write into the save points own folder', async ($, on) =>
   expect((await run($, 'savepoints')).text).toBe('Save point 1: poke\n  a.txt')
 })
 
-test('a file is covered where its path lands, outside the project too', async ($, on) => {
+test('a file is covered where its path lands, and not when that is outside the project', async ($, on) => {
   const seen = world(on, { 'docs/a.txt': 'one' })
 
   seen.files['/elsewhere/rc'] = 'old'
@@ -425,15 +426,18 @@ test('a file is covered where its path lands, outside the project too', async ($
   await write($, 'out/rc', 'new')
   await write($, '/elsewhere/rc', 'newer')
 
-  // Each file once, under its real name, copied before its first change.
-  expect((await run($, 'savepoints')).text).toBe(
-    'Save point 1: through links\n  docs/a.txt, /elsewhere/rc',
-  )
+  // Each file once, under its real name, copied before its first change. A
+  // file outside the project gets no copy: its text is not brought into it.
+  expect((await run($, 'savepoints')).text).toBe('Save point 1: through links\n  docs/a.txt')
+  expect(Object.values(seen.files).some(text => text.includes('old'))).toBe(false)
+  expect(seen.toasts).toEqual([
+    'Save Point does not copy /elsewhere/rc: it is outside the project. Undo will not put it back.',
+  ])
 
   await run($, 'undo')
 
   expect(seen.files[`${CWD}/docs/a.txt`]).toBe('one')
-  expect(seen.files['/elsewhere/rc']).toBe('old')
+  expect(seen.files['/elsewhere/rc']).toBe('newer')
 })
 
 test('a path whose place cannot be told is changed without a copy', async ($, on) => {
@@ -510,16 +514,17 @@ test('the copies stay in the project when the session moves elsewhere', async ($
   const copies = Object.keys(seen.files).filter(name => name.includes('save-points'))
 
   expect(copies.every(name => name.startsWith(`${CWD}/.claude/save-points/`))).toBe(true)
-  expect(copies.length).toBe(3)
+  // The file that hides the folder and the one copy: none of the file outside.
+  expect(copies.length).toBe(2)
   expect((await write($, `${CWD}/.claude/save-points/01/1.json`, 'x')).deny).toContain(
     'Save Point keeps its copies there',
   )
-  expect((await run($, 'savepoints')).text).toBe('Save point 1: moved\n  a.txt, /elsewhere/x.txt')
+  expect((await run($, 'savepoints')).text).toBe('Save point 1: moved\n  a.txt')
 
   await run($, 'undo')
 
   expect(seen.files[`${CWD}/a.txt`]).toBe('one')
-  expect(seen.files['/elsewhere/x.txt']).toBe('x')
+  expect(seen.files['/elsewhere/x.txt']).toBe('y')
 })
 
 // S3
@@ -708,4 +713,32 @@ test('a rewind past where a file was created puts back its oldest copy', async (
   expect(await ui.find({ key: 'rewind-2' })).toBeUndefined()
   expect((await run($, 'undo')).text).toBe('Nothing to undo.')
   await ui.unmount()
+})
+
+test('each turn tells Git again to ignore the copies, once there are some', async ($, on) => {
+  const seen = world(on, { 'a.txt': 'one' })
+  const rules = `${CWD}/.claude/save-points/.gitignore`
+
+  await begin($, 'first')
+
+  // No folder is made for a project that has no copy yet.
+  expect(seen.files[rules]).toBeUndefined()
+
+  await edit($, 'a.txt', 'one', 'two')
+  seen.files[rules] = ''
+  await begin($, 'second')
+
+  expect(seen.files[rules]).toBe('*\n')
+  expect(seen.toasts).toEqual([])
+
+  // A link in its place cannot be written over, and the person is told.
+  delete seen.files[rules]
+  seen.files['/elsewhere/rules'] = ''
+  seen.links.push([rules, '/elsewhere/rules'])
+  await begin($, 'third')
+
+  expect(seen.files['/elsewhere/rules']).toBe('')
+  expect(seen.toasts).toEqual([
+    'Save Point could not tell Git to ignore .claude/save-points: its copies may be picked up.',
+  ])
 })
