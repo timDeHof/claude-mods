@@ -42,7 +42,11 @@ const PERSON: ReadonlySet<string> = new Set(['composer', 'bridge', 'sdk'])
 // The save points outlive the session in the host's store, one list per
 // project. Not in the project: a list a repository shipped would name the
 // files an Undo writes.
-const keyOf = (cwd: string): string => `saves:${cwd}`
+//
+// The project is the session's root, which only the person moves. Where the
+// session runs now is the agent's to change with a shell `cd`, and names
+// nothing here but the folder a relative path is read from.
+const keyOf = (project: string): string => `saves:${project}`
 
 // One change to the save points at a time: two edits started together would
 // each read the list before the other wrote it.
@@ -56,9 +60,9 @@ function inTurn<T>(work: () => Promise<T>): Promise<T> {
   return run
 }
 
-async function persist($: EngineInterface, cwd: string): Promise<void> {
+async function persist($: EngineInterface): Promise<void> {
   try {
-    await $.store.set(keyOf(cwd), await read($, saves))
+    await $.store.set(keyOf(await $.session.root()), await read($, saves))
   } catch {
     // The store is full or absent: the save points last for the session.
   }
@@ -128,6 +132,17 @@ async function placed($: EngineInterface, path: string, cwd: string): Promise<st
   return undefined
 }
 
+// Writes one of the mod's own files, and only where its path is the file
+// itself: a link put in the copies' folder would send the write elsewhere.
+// Resolves whether it wrote.
+async function writeOwn($: EngineInterface, root: string, path: string, text: string): Promise<boolean> {
+  if ((await placed($, path, root)) !== path) return false
+
+  await $.fs.write(path, text)
+
+  return true
+}
+
 // A file as it stands before a change: its text, null when it is not there
 // yet, or `uncopyable` when no copy could put it back.
 type Before = { text: string | null } | 'uncopyable'
@@ -163,17 +178,19 @@ async function keep($: EngineInterface, root: string, path: string, was: Before)
 
   // A point no longer kept gives up its copies before its folder is reused.
   for (const file of added.dropped.flatMap(point => point.files)) {
-    if (file.backup !== null) await $.fs.write(file.backup, '').catch(() => undefined)
+    if (file.backup !== null) await writeOwn($, root, file.backup, '').catch(() => false)
   }
 
   if (was.text !== null && added.file.backup !== null) {
-    if (!(await $.fs.exists(ignoreOf(root)))) await $.fs.write(ignoreOf(root), '*\n')
+    if (!(await $.fs.exists(ignoreOf(root)))) await writeOwn($, root, ignoreOf(root), '*\n')
 
-    await $.fs.write(added.file.backup, packed(added.file, was.text))
+    const isKept = await writeOwn($, root, added.file.backup, packed(added.file, was.text))
+
+    if (!isKept) throw new Error('the copy has no place of its own')
   }
 
   await update($, saves, () => added.saves)
-  await persist($, await $.session.cwd())
+  await persist($)
 }
 
 // The copy's text when it is the one that was made and its file still lands
@@ -183,11 +200,10 @@ async function trusted($: EngineInterface, file: SavedFile): Promise<string | nu
   if (file.backup === null || file.hash === null) return null
 
   const text = unpacked(await $.fs.read(file.backup))
-  const cwd = await $.session.cwd()
 
   if (text === null || (await hashOf(text)) !== file.hash) return null
 
-  return (await placed($, file.path, cwd)) === file.path ? text : null
+  return (await placed($, file.path, await $.session.root())) === file.path ? text : null
 }
 
 // Puts back every file changed since save point `id` started, and says what
@@ -214,17 +230,18 @@ function rewind($: EngineInterface, id: number): Promise<string> {
       }
     }
 
-    const put = done.length === 0 ? 'no file needed putting back' : filesLine(done)
+    const put = done.length > 0 ? filesLine(done) : failed.length > 0 ? null : 'no file needed it'
 
-    await update($, saves, now => rewound(now, id, put))
-    await persist($, await $.session.cwd())
+    await update($, saves, now => rewound(now, id, put, failed))
+    await persist($)
 
     if (kept.length > 0) {
       $.ui.toast(`Save Point left new files in place: ${filesLine(kept, 5)}`)
     }
 
     return [
-      done.length > 0 ? `Put it back: ${filesLine(done, 8)}.` : 'No file needed putting back.',
+      done.length > 0 ? `Put it back: ${filesLine(done, 8)}.` : '',
+      done.length + failed.length === 0 ? 'No file needed putting back.' : '',
       kept.length > 0 ? `Left in place (new files): ${filesLine(kept, 8)}.` : '',
       failed.length > 0 ? `Could not put back: ${filesLine(failed, 8)}.` : '',
     ]
@@ -245,13 +262,13 @@ export const register: Register = on => {
       argumentHint: '[hide | show]',
     })
 
-    const kept = await $.store.get(keyOf(await $.session.cwd())).catch(() => undefined)
+    const kept = await $.store.get(keyOf(await $.session.root())).catch(() => undefined)
 
     // A reload keeps the session's own list. A new session takes the stored one.
     if (isSaves(kept)) {
       await update($, saves, now =>
         now.points.length === 0 && now.next === 1
-          ? { ...kept, open: null, pending: null, put: null }
+          ? { ...kept, open: null, pending: null, put: null, missed: null }
           : now,
       )
     }
@@ -259,27 +276,29 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // Every message the person sends starts a save point. It is kept once the
-  // first file changes under it.
-  on('prompt.submit', async ($, e, next) => {
-    if (PERSON.has(e.origin.kind) && !e.text.trimStart().startsWith('/')) {
-      await inTurn(() => update($, saves, now => began(now, e.text)))
-    }
+  // Every message starts a save point when its turn begins, not when it is
+  // sent: one typed while a turn runs waits, and that turn's later changes
+  // are still its own. The point is kept once the first file changes under it.
+  on('turn.start', async ($, e, next) => {
+    await inTurn(() => update($, saves, now => began(now, e.text)))
 
     return next(e)
   })
 
   on('tool.call', { tool: ['Edit', 'Write', 'NotebookEdit'] }, async ($, e, next) => {
     const cwd = await $.session.cwd()
+    const project = await $.session.root()
     const asked = String('notebook_path' in e ? e.notebook_path : e.file_path)
     const spelled = resolve(asked, cwd)
-    const root = await realOf($, cwd)
+    const root = await realOf($, project)
     const path = await placed($, asked, cwd)
 
     // Judged by its spelling first, which needs no answer from the file
     // system, then by where it lands.
-    if (isOwn(spelled, cwd) || (root !== undefined && path !== undefined && isOwn(path, root))) {
-      return { deny: `Save Point keeps its copies there: ${shownOf(spelled, cwd)} is not yours to write.` }
+    if (isOwn(spelled, project) || (root !== undefined && path !== undefined && isOwn(path, root))) {
+      return {
+        deny: `Save Point keeps its copies there: ${shownOf(spelled, project)} is not yours to write.`,
+      }
     }
 
     // A file whose place cannot be told is not covered. One outside the
@@ -342,38 +361,71 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const now = await read($, saves)
     const target = targetOf(now)
-    const isQuiet = e.props.hasSurvey || (now.put === null && target === null)
+    // A list kept from before `missed` was part of it holds none.
+    const missed = now.missed ?? null
+    const hasNews = now.put !== null || missed !== null
+    const isQuiet = e.props.hasSurvey || (!hasNews && target === null)
 
     if (isQuiet || (await read($, isHidden))) return next(e)
 
     const { Box, Button, Text } = $.ui.resolve(e)
+    // The band is one slot for every plugin: another's bar is drawn under
+    // this one, not replaced by it.
+    const below = await next(e)
     const history = <Button key="history" label="History" onPress={() => $.ui.open(PANE)} />
 
-    if (now.put !== null || target === null) {
+    // What this drawing's Undo acts on.
+    const drawn = target?.id
+    const undo = (label: string) =>
+      drawn === undefined ? null : (
+        <Button key="undo" label={label} variant="primary" onPress={() => rewind($, drawn)} />
+      )
+
+    // What the last Undo did, until the next turn. Files it could not put
+    // back are still owed, and the button tries them again.
+    if (hasNews || target === null) {
       return (
-        <Box gap={1}>
-          <Text bold color="green">
-            ✓ Put it back
-          </Text>
-          <Text dimColor wrap="truncate-end">
-            {now.put}
-          </Text>
-          {history}
+        <Box flexDirection="column">
+          <Box gap={1}>
+            {now.put !== null && (
+              <Text bold color="green">
+                ✓ Put it back
+              </Text>
+            )}
+            {now.put !== null && (
+              <Text dimColor wrap="truncate-end">
+                {now.put}
+              </Text>
+            )}
+            {missed !== null && (
+              <Text bold color="red">
+                ✗ Could not put back
+              </Text>
+            )}
+            {missed !== null && (
+              <Text dimColor wrap="truncate-end">
+                {missed}
+              </Text>
+            )}
+            {missed !== null && undo('⏪ Try again')}
+            {history}
+          </Box>
+          {below}
         </Box>
       )
     }
 
-    // What this drawing's Undo acts on.
-    const drawn = target.id
-
     return (
-      <Box gap={1}>
-        <Text bold>Save point {drawn}</Text>
-        <Text dimColor wrap="truncate-end">
-          {target.label} · {filesLine(target.files)}
-        </Text>
-        <Button key="undo" label="⏪ Undo" variant="primary" onPress={() => rewind($, drawn)} />
-        {history}
+      <Box flexDirection="column">
+        <Box gap={1}>
+          <Text bold>Save point {drawn}</Text>
+          <Text dimColor wrap="truncate-end">
+            {target.label} · {filesLine(target.files)}
+          </Text>
+          {undo('⏪ Undo')}
+          {history}
+        </Box>
+        {below}
       </Box>
     )
   })

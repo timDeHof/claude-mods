@@ -18,6 +18,8 @@ function world(on: On, files: Record<string, string> = {}) {
     binary: [] as string[],
     toasts: [] as string[],
     opened: [] as unknown[],
+    // The bar another plugin draws above the prompt beneath this one.
+    beneath: '',
     // Symbolic links: a path under the first lands under the second.
     links: [] as (readonly [string, string])[],
     // Links that are there and lead nowhere: they do not stat, and a
@@ -26,6 +28,10 @@ function world(on: On, files: Record<string, string> = {}) {
     // The file system answers no stat, or no listing.
     isBlind: false,
     isUnlistable: false,
+    // Where the session runs now: a shell `cd` moves it, the project stays.
+    cwd: CWD,
+    // Makes the next prompt one a hook beneath drops.
+    drop: undefined as string | undefined,
   }
   // Where a path lands: its spelling worked out, then its links followed.
   const at = (path: string) => {
@@ -39,7 +45,9 @@ function world(on: On, files: Record<string, string> = {}) {
   }
 
   mock.store(on)
-  on('session.cwd', () => ({ value: CWD }))
+  on('session.cwd', () => ({ value: seen.cwd }))
+  on('session.root', () => ({ value: CWD }))
+  on('turn.start', ($, e) => ({ turnId: e.turnId }))
   on('fs.exists', ($, e) => {
     const real = at(e.path)
     const isDir = real === CWD || Object.keys(seen.files).some(file => file.startsWith(`${real}/`))
@@ -113,7 +121,9 @@ function world(on: On, files: Record<string, string> = {}) {
 
     return { result: 'ran' }
   })
-  on('prompt.submit', ($, e) => ({ text: e.text }))
+  on('prompt.submit', ($, e) =>
+    seen.drop === undefined ? { text: e.text } : { drop: seen.drop },
+  )
   on('ui.toast', ($, e) => {
     seen.toasts.push(e.text)
 
@@ -124,18 +134,22 @@ function world(on: On, files: Record<string, string> = {}) {
 
     return { value: { isPlaced: true as const } }
   })
-  // What the engine draws above the prompt when no plugin does: nothing.
+  // What is drawn above the prompt beneath this plugin: another plugin's bar
+  // when the test names one, and otherwise nothing, as the engine draws.
   on('ui.render', ($, e) => {
-    const { Box } = $.ui.resolve(e)
+    const { Box, Text } = $.ui.resolve(e)
 
-    return <Box />
+    return <Box>{seen.beneath !== '' && <Text>{seen.beneath}</Text>}</Box>
   })
 
   return seen
 }
 
-const say = ($: Engine, text: string) =>
+// A message sent, which starts no save point by itself.
+const send = ($: Engine, text: string) =>
   $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
+// A turn of the main conversation begins.
+const begin = ($: Engine, text: string) => $.turn.start({ text, turnId: `turn-${text}` })
 const edit = ($: Engine, file: string, from: string, to: string) =>
   $.tool.call({ tool: 'Edit', file_path: file, old_string: from, new_string: to })
 const write = ($: Engine, file: string, content: string) =>
@@ -182,7 +196,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     expect(await ui.find({ key: 'undo' })).toBeUndefined()
 
-    await say($, 'Raise the price to $39')
+    await begin($, 'Raise the price to $39')
     await edit($, 'pricing.html', '$29', '$35')
     await edit($, `${CWD}/pricing.html`, '$35', '$39')
     await write($, 'notes/new.md', 'Raised.')
@@ -218,12 +232,12 @@ test('the history lists the save points newest first, and rewinds to one', async
 
   expect(await ui.find({ type: 'Text', text: /No save points yet/ })).toBeDefined()
 
-  await say($, 'first')
+  await begin($, 'first')
   await edit($, 'a.txt', 'one', 'two')
-  await say($, 'second')
+  await begin($, 'second')
   await edit($, 'a.txt', 'two', 'three')
   await edit($, 'b.txt', 'uno', 'dos')
-  await say($, 'third')
+  await begin($, 'third')
   await write($, 'a.txt', 'four')
 
   const titles = (await ui.findAll({ type: 'Text', text: /^Save point \d/ })).map(one => one.text)
@@ -256,7 +270,7 @@ test('only the last twenty save points are kept', async ($, on) => {
   const seen = world(on, { 'a.txt': '0' })
 
   for (let n = 1; n <= 21; n += 1) {
-    await say($, `message ${n}`)
+    await begin($, `message ${n}`)
     await write($, 'a.txt', String(n))
   }
 
@@ -274,7 +288,7 @@ test('only the last twenty save points are kept', async ($, on) => {
 test('a change that did not happen starts no save point', async ($, on) => {
   const seen = world(on, { 'refused.txt': 'kept', 'a.txt': 'one' })
 
-  await say($, 'try it')
+  await begin($, 'try it')
   await edit($, 'refused.txt', 'kept', 'gone')
 
   expect((await run($, 'savepoints')).text).toContain('No save points yet.')
@@ -290,7 +304,7 @@ test('a file that is not text is changed without a copy, and a toast says so', a
   const seen = world(on, { 'logo.png': 'bytes' })
 
   seen.binary.push(`${CWD}/logo.png`)
-  await say($, 'replace the logo')
+  await begin($, 'replace the logo')
   await write($, 'logo.png', 'new')
 
   expect(seen.files[`${CWD}/logo.png`]).toBe('new')
@@ -302,7 +316,7 @@ test('a file that is not text is changed without a copy, and a toast says so', a
 test('a change that was refused leaves no copy of the file behind', async ($, on) => {
   const seen = world(on, { 'refused.env': 'KEY=secret' })
 
-  await say($, 'try it')
+  await begin($, 'try it')
   await edit($, 'refused.env', 'secret', 'changed')
 
   const copies = Object.entries(seen.files).filter(([name]) => name.includes('save-points'))
@@ -313,11 +327,11 @@ test('a change that was refused leaves no copy of the file behind', async ($, on
 test('a copy changed since it was made is not put back', async ($, on) => {
   const seen = world(on, { 'a.txt': 'one' })
 
-  await say($, 'change it')
+  await begin($, 'change it')
   await edit($, 'a.txt', 'one', 'two')
   seen.files[backupOf(CWD, 1, 1)] = JSON.stringify({ path: `${CWD}/a.txt`, text: 'planted' })
 
-  expect((await run($, 'undo')).text).toBe('No file needed putting back.\nCould not put back: a.txt.')
+  expect((await run($, 'undo')).text).toBe('Could not put back: a.txt.')
   expect(seen.files[`${CWD}/a.txt`]).toBe('two')
 })
 
@@ -325,7 +339,7 @@ test('a file that has become a link elsewhere is not written through', async ($,
   const seen = world(on, { 'a.txt': 'one' })
 
   seen.files['/elsewhere/rc'] = 'theirs'
-  await say($, 'change it')
+  await begin($, 'change it')
   await edit($, 'a.txt', 'one', 'two')
   seen.links.push([`${CWD}/a.txt`, '/elsewhere/rc'])
 
@@ -336,7 +350,7 @@ test('a file that has become a link elsewhere is not written through', async ($,
 test('a file that has become a link to nowhere is not written through', async ($, on) => {
   const seen = world(on, { 'a.txt': 'one', 'b.txt': 'uno' })
 
-  await say($, 'change it')
+  await begin($, 'change it')
   await edit($, 'a.txt', 'one', 'two')
   delete seen.files[`${CWD}/a.txt`]
   seen.dangling.push(`${CWD}/a.txt`, `${CWD}/new.txt`)
@@ -345,7 +359,7 @@ test('a file that has become a link to nowhere is not written through', async ($
   expect(seen.files[`${CWD}/a.txt`]).toBeUndefined()
 
   // Nor is a new file written through one given a save point.
-  await say($, 'again')
+  await begin($, 'again')
   await write($, 'new.txt', 'x')
 
   expect((await run($, 'savepoints')).text).not.toContain('new.txt')
@@ -355,7 +369,7 @@ test('the own folder is guarded when the file system answers nothing', async ($,
   const seen = world(on)
 
   seen.isBlind = true
-  await say($, 'poke')
+  await begin($, 'poke')
 
   expect((await write($, '.claude/save-points/01/1.json', 'x')).deny).toContain(
     'Save Point keeps its copies there',
@@ -366,7 +380,7 @@ test('the own folder is guarded when the file system answers nothing', async ($,
 test('a file is not put back when its folder cannot be read to rule a link out', async ($, on) => {
   const seen = world(on, { 'a.txt': 'one', 'b.txt': 'uno' })
 
-  await say($, 'change it')
+  await begin($, 'change it')
   await edit($, 'a.txt', 'one', 'two')
   delete seen.files[`${CWD}/a.txt`]
   seen.isUnlistable = true
@@ -377,7 +391,7 @@ test('a file is not put back when its folder cannot be read to rule a link out',
 
 test('the own folder is told apart from no other spelling of its name', async ($, on) => {
   world(on)
-  await say($, 'poke')
+  await begin($, 'poke')
 
   expect((await write($, '.Claude/Save-Points/01/1.json', 'x')).deny).toContain(
     'Save Point keeps its copies there',
@@ -388,7 +402,7 @@ test('the agent may not write into the save points own folder', async ($, on) =>
   const seen = world(on, { 'a.txt': 'one' })
 
   seen.links.push([`${CWD}/alias`, `${CWD}/.claude/save-points`])
-  await say($, 'poke')
+  await begin($, 'poke')
   await edit($, 'a.txt', 'one', 'two')
 
   const direct = await write($, '.claude/save-points/01/1.json', 'x')
@@ -405,7 +419,7 @@ test('a file is covered where its path lands, outside the project too', async ($
 
   seen.files['/elsewhere/rc'] = 'old'
   seen.links.push([`${CWD}/link`, `${CWD}/docs`], [`${CWD}/out`, '/elsewhere'])
-  await say($, 'through links')
+  await begin($, 'through links')
   await edit($, 'link/a.txt', 'one', 'two')
   await edit($, 'docs/a.txt', 'two', 'three')
   await write($, 'out/rc', 'new')
@@ -424,7 +438,7 @@ test('a file is covered where its path lands, outside the project too', async ($
 
 test('a path whose place cannot be told is changed without a copy', async ($, on) => {
   world(on)
-  await say($, 'home')
+  await begin($, 'home')
   await write($, '~/notes.txt', 'x')
 
   expect((await run($, 'savepoints')).text).toContain('No save points yet.')
@@ -434,7 +448,7 @@ test('/savepoints hide and show the bar, and only the person can undo', async ($
   const seen = world(on, { 'a.txt': 'one' })
   const ui = await $.ui.mount({ plugin: 'save-point', surface: 'terminal', ...BAND })
 
-  await say($, 'change it')
+  await begin($, 'change it')
   await edit($, 'a.txt', 'one', 'two')
 
   expect(await ui.find({ key: 'undo' })).toBeDefined()
@@ -449,14 +463,129 @@ test('/savepoints hide and show the bar, and only the person can undo', async ($
   await ui.unmount()
 })
 
-test('a slash command the person types starts no save point', async ($, on) => {
-  world(on, { 'a.txt': 'one', 'b.txt': 'uno' })
-  await say($, 'first')
+// S1
+test('no copy is written through a link put in the copies folder', async ($, on) => {
+  const seen = world(on, { 'a.txt': 'one', 'b.txt': 'uno' })
+
+  seen.files['/elsewhere/victim'] = 'theirs'
+  seen.links.push([backupOf(CWD, 1, 1), '/elsewhere/victim'])
+  await begin($, 'first')
   await edit($, 'a.txt', 'one', 'two')
-  await say($, '/savepoints')
+
+  expect(seen.files['/elsewhere/victim']).toBe('theirs')
+  expect(seen.toasts.at(-1)).toContain('could not copy a.txt')
+  expect((await run($, 'savepoints')).text).toContain('No save points yet.')
+})
+
+// S1
+test('a dropped copy is not blanked through a link put in its place', async ($, on) => {
+  const seen = world(on, { 'a.txt': '0' })
+
+  seen.files['/elsewhere/victim'] = 'theirs'
+
+  for (let n = 1; n <= 20; n += 1) {
+    await begin($, `message ${n}`)
+    await write($, 'a.txt', String(n))
+  }
+
+  // The first point's copy becomes a link, then the point falls off the list.
+  delete seen.files[backupOf(CWD, 1, 1)]
+  seen.links.push([backupOf(CWD, 1, 1), '/elsewhere/victim'])
+  await begin($, 'message 21')
+  await write($, 'a.txt', '21')
+
+  expect(seen.files['/elsewhere/victim']).toBe('theirs')
+})
+
+// S2
+test('the copies stay in the project when the session moves elsewhere', async ($, on) => {
+  const seen = world(on, { 'a.txt': 'one' })
+
+  seen.files['/elsewhere/x.txt'] = 'x'
+  seen.cwd = '/elsewhere'
+  await begin($, 'moved')
+  await edit($, `${CWD}/a.txt`, 'one', 'two')
+  await edit($, 'x.txt', 'x', 'y')
+
+  const copies = Object.keys(seen.files).filter(name => name.includes('save-points'))
+
+  expect(copies.every(name => name.startsWith(`${CWD}/.claude/save-points/`))).toBe(true)
+  expect(copies.length).toBe(3)
+  expect((await write($, `${CWD}/.claude/save-points/01/1.json`, 'x')).deny).toContain(
+    'Save Point keeps its copies there',
+  )
+  expect((await run($, 'savepoints')).text).toBe('Save point 1: moved\n  a.txt, /elsewhere/x.txt')
+
+  await run($, 'undo')
+
+  expect(seen.files[`${CWD}/a.txt`]).toBe('one')
+  expect(seen.files['/elsewhere/x.txt']).toBe('x')
+})
+
+// S3
+test('a file that could not be put back stays to be put back', async ($, on) => {
+  const seen = world(on, { 'a.txt': 'one', 'b.txt': 'uno' })
+  const ui = await $.ui.mount({ plugin: 'save-point', surface: 'terminal', ...BAND })
+
+  await begin($, 'first')
+  await edit($, 'a.txt', 'one', 'two')
+  await begin($, 'second')
+  await edit($, 'a.txt', 'two', 'three')
+  await edit($, 'b.txt', 'uno', 'dos')
+
+  const copy = backupOf(CWD, 2, 2)
+  const made = seen.files[copy] ?? ''
+
+  seen.files[copy] = JSON.stringify({ path: `${CWD}/b.txt`, text: 'planted' })
+
+  expect((await run($, 'savepoints')).text).toContain('Save point 2: second\n  a.txt, b.txt')
+  expect((await run($, 'undo')).text).toBe('Put it back: a.txt.\nCould not put back: b.txt.')
+  expect(seen.files[`${CWD}/a.txt`]).toBe('two')
+  expect(seen.files[`${CWD}/b.txt`]).toBe('dos')
+  // The bar says both: what went back, and what is still owed.
+  expect(await ui.find({ type: 'Text', text: '✓ Put it back' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '✗ Could not put back' })).toBeDefined()
+  expect((await ui.find({ key: 'undo' }))?.props.label).toBe('⏪ Try again')
+  // The point stays open for the file still owed, and Undo tries it again.
+  expect((await run($, 'savepoints')).text).toContain('Save point 2: second\n  b.txt')
+
+  seen.files[copy] = made
+
+  expect((await run($, 'undo')).text).toBe('Put it back: b.txt.')
+  expect(seen.files[`${CWD}/b.txt`]).toBe('uno')
+  // The first point was not touched by either try.
+  expect(seen.files[`${CWD}/a.txt`]).toBe('two')
+  expect(await ui.find({ type: 'Text', text: '✓ Put it back' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '✗ Could not put back' })).toBeUndefined()
+  await ui.unmount()
+})
+
+// S4
+test('a save point starts with a turn, not with a message sent during one', async ($, on) => {
+  const seen = world(on, { 'a.txt': 'one', 'b.txt': 'uno' })
+
+  await begin($, 'first')
+  await edit($, 'a.txt', 'one', 'two')
+  // Typed while the first turn runs, and one that a hook drops.
+  await send($, 'second')
+  seen.drop = 'blocked'
+  await send($, 'never entered')
   await edit($, 'b.txt', 'uno', 'dos')
 
   expect((await run($, 'savepoints')).text).toBe('Save point 1: first\n  a.txt, b.txt')
+
+  await begin($, 'second')
+  await edit($, 'a.txt', 'two', 'three')
+  await begin($, '')
+  await edit($, 'b.txt', 'dos', 'tres')
+
+  expect((await run($, 'savepoints')).text).toBe(
+    [
+      'Save point 3: Changes without a message\n  b.txt',
+      'Save point 2: second\n  a.txt',
+      'Save point 1: first\n  a.txt, b.txt',
+    ].join('\n'),
+  )
 })
 
 test('paths resolve by spelling on both kinds of file system', async () => {
@@ -467,4 +596,28 @@ test('paths resolve by spelling on both kinds of file system', async () => {
   expect(shownOf('/fixture/project/src/a.txt', CWD)).toBe('src/a.txt')
   expect(shownOf('/fixture/projects/a.txt', CWD)).toBe('/fixture/projects/a.txt')
   expect(backupOf(CWD, 7, 2)).toBe('/fixture/project/.claude/save-points/07/2.json')
+})
+
+test('the bar is drawn with the bar of the plugin beneath, not in its place', async ($, on) => {
+  const seen = world(on, { 'a.txt': 'one' })
+
+  seen.beneath = '✓ DONE'
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ plugin: 'save-point', surface, ...BAND })
+    const has = async (text: string | RegExp) => (await ui.find({ type: 'Text', text })) !== undefined
+
+    await begin($, 'change it')
+    await edit($, 'a.txt', 'one', 'two')
+
+    expect(await has(/^Save point \d+$/)).toBe(true)
+    expect(await ui.find({ key: 'undo' })).toBeDefined()
+    expect(await has('✓ DONE')).toBe(true)
+
+    await ui.press({ key: 'undo' })
+
+    expect(await has('✓ Put it back')).toBe(true)
+    expect(await has('✓ DONE')).toBe(true)
+    await ui.unmount()
+  }
 })
