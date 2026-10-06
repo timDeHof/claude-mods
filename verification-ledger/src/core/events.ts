@@ -38,3 +38,8 @@ export type LedgerEvent =
       message: string
       finishedAt: number
     }
+  | {
+      type: 'check.unconfigured'
+      checkId: CheckId
+      fingerprint: string
+    }

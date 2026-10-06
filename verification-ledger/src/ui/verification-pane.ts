@@ -29,6 +29,7 @@ const STATUS_APPEARANCE: Record<CheckStatus, StatusAppearance> = {
   STALE: { color: "yellow", marker: "~" },
   RUNNING: { color: "cyan", marker: ">" },
   ERROR: { color: "red", marker: "!" },
+  "NOT CONFIGURED": { color: "gray", marker: "-" },
   UNKNOWN: { color: "gray", marker: "?" },
   "NOT RUN": { color: "gray", marker: "-" },
 };

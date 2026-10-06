@@ -16,6 +16,12 @@ function fakeRepository(on: Parameters<Parameters<typeof test>[1]>[1]) {
 
   on('session.cwd', () => ({ value: world.cwd }))
   on('clock.now', () => ({ value: 1000 }))
+
+  on('fs.read', () => ({
+    value: JSON.stringify({
+      scripts: { typecheck: 'tsc', test: 'vitest', lint: 'oxlint' },
+    }),
+  }))
   on('fs.exists', ($, e) => ({
     value: e.path === '/fixture/project/package.json',
   }))

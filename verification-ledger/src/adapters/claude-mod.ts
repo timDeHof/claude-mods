@@ -198,6 +198,7 @@ export const register: Register = (on) => {
           run: (argv, options) => $.process.run(argv, options),
           cwd: () => $.session.cwd(),
           exists: (path) => $.fs.exists(path),
+          read: (path) => $.fs.read(path),
           now: () => $.clock.now(),
           emit: (event) => {
             state = applyEvent(state, event);
@@ -208,7 +209,9 @@ export const register: Register = (on) => {
         lines.push(
           "error" in outcome
             ? `${checkId}: ${outcome.error}`
-            : `${checkId}: exit ${outcome.exitCode}`,
+            : "skipped" in outcome
+              ? `${checkId}: ${outcome.skipped}`
+              : `${checkId}: exit ${outcome.exitCode}`,
         );
       }
 

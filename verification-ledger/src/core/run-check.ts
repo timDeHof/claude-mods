@@ -8,13 +8,28 @@ import {
   type ProcessRunner,
 } from "./snapshot.ts";
 
-export const CHECK_COMMANDS: Record<CheckId, readonly string[]> = {
-  typecheck: ["npm", "run", "typecheck"],
-  tests: ["npm", "run", "test"],
-  lint: ["npm", "run", "lint"],
+// The package.json script each check runs.
+export const CHECK_SCRIPTS: Record<CheckId, string> = {
+  typecheck: "typecheck",
+  tests: "test",
+  lint: "lint",
 };
 
-const CHECK_IDS = Object.keys(CHECK_COMMANDS) as CheckId[];
+const CHECK_IDS = Object.keys(CHECK_SCRIPTS) as CheckId[];
+
+// The only programs a check may start. package.json can pick among them
+// but cannot name another.
+const MANAGERS = ["npm", "pnpm", "yarn", "bun"] as const;
+
+type Manager = (typeof MANAGERS)[number];
+
+const LOCKFILES: ReadonlyArray<readonly [string, Manager]> = [
+  ["pnpm-lock.yaml", "pnpm"],
+  ["yarn.lock", "yarn"],
+  ["bun.lock", "bun"],
+  ["bun.lockb", "bun"],
+  ["package-lock.json", "npm"],
+];
 
 // The longest run $.process.run allows.
 const CHECK_TIMEOUT_MS = 600_000;
@@ -25,12 +40,14 @@ export interface RunCheckDependencies {
   run: ProcessRunner;
   cwd: () => string | Promise<string>;
   exists: (path: string) => boolean | Promise<boolean>;
+  read: (path: string) => string | Promise<string>;
   now: () => number | Promise<number>;
   emit: (event: LedgerEvent) => void;
 }
 
 export type CheckOutcome =
   | { checkId: CheckId; exitCode: number }
+  | { checkId: CheckId; skipped: string }
   | { checkId: CheckId; error: string };
 
 function messageOf(error: unknown): string {
@@ -95,6 +112,82 @@ export async function collectPackageSnapshot({
   };
 }
 
+async function findManager(
+  manifest: Record<string, unknown>,
+  packageDirectory: string,
+  repositoryRoot: string,
+  exists: RunCheckDependencies["exists"],
+): Promise<Manager> {
+  const declared =
+    typeof manifest.packageManager === "string"
+      ? manifest.packageManager.split("@")[0]
+      : undefined;
+
+  const named = MANAGERS.find((manager) => manager === declared);
+
+  if (named) {
+    return named;
+  }
+
+  // The lockfile of a workspace sits above its packages.
+  for (
+    let directory = packageDirectory;
+    directory.length >= repositoryRoot.length;
+    directory = directory.slice(0, directory.lastIndexOf("/"))
+  ) {
+    for (const [lockfile, manager] of LOCKFILES) {
+      if (await exists(`${directory}/${lockfile}`)) {
+        return manager;
+      }
+    }
+  }
+
+  return "npm";
+}
+
+// The command for a check, or why the package has none. Throws when the
+// package.json cannot be read.
+async function findCheckCommand(
+  checkId: CheckId,
+  packageDirectory: string,
+  repositoryRoot: string,
+  { exists, read }: Pick<RunCheckDependencies, "exists" | "read">,
+): Promise<{ argv: readonly string[] } | { skipped: string }> {
+  const manifestPath = `${packageDirectory}/package.json`;
+  let manifest: unknown;
+
+  try {
+    manifest = JSON.parse(await read(manifestPath));
+  } catch {
+    throw new Error(`Cannot parse ${manifestPath}`);
+  }
+
+  if (typeof manifest !== "object" || manifest === null) {
+    throw new Error(`Cannot parse ${manifestPath}`);
+  }
+
+  const { scripts } = manifest as { scripts?: unknown };
+  const script = CHECK_SCRIPTS[checkId];
+
+  if (
+    typeof scripts !== "object" ||
+    scripts === null ||
+    !Object.hasOwn(scripts, script) ||
+    typeof (scripts as Record<string, unknown>)[script] !== "string"
+  ) {
+    return { skipped: `no "${script}" script in ${manifestPath}` };
+  }
+
+  const manager = await findManager(
+    manifest as Record<string, unknown>,
+    packageDirectory,
+    repositoryRoot,
+    exists,
+  );
+
+  return { argv: [manager, "run", script] };
+}
+
 export function parseCheckIds(args: string): CheckId[] {
   const names = args.split(/\s+/).filter(Boolean);
 
@@ -115,7 +208,7 @@ export function parseCheckIds(args: string): CheckId[] {
 
 export async function runCheck(
   checkId: CheckId,
-  { run, cwd, exists, now, emit }: RunCheckDependencies,
+  { run, cwd, exists, read, now, emit }: RunCheckDependencies,
 ): Promise<CheckOutcome> {
   let before: GitSnapshot;
   let start: string;
@@ -141,6 +234,33 @@ export async function runCheck(
     tree: before.tree,
     files: before.files,
   });
+  let command: Awaited<ReturnType<typeof findCheckCommand>> | Error;
+
+  try {
+    if (packageDirectory === undefined) {
+      throw new Error(`No package.json found in ${start} or above it`);
+    }
+
+    command = await findCheckCommand(
+      checkId,
+      packageDirectory,
+      before.repositoryRoot,
+      { exists, read },
+    );
+  } catch (error) {
+    command = error instanceof Error ? error : new Error(String(error));
+  }
+
+  if (!(command instanceof Error) && "skipped" in command) {
+    emit({
+      type: "check.unconfigured",
+      checkId,
+      fingerprint: before.fingerprint,
+    });
+
+    return { checkId, skipped: command.skipped };
+  }
+
   emit({
     type: "check.started",
     checkId,
@@ -154,11 +274,11 @@ export async function runCheck(
   let outputTail: string[];
 
   try {
-    if (packageDirectory === undefined) {
-      throw new Error(`No package.json found in ${start} or above it`);
+    if (command instanceof Error) {
+      throw command;
     }
 
-    const result = await run(CHECK_COMMANDS[checkId], {
+    const result = await run(command.argv, {
       cwd: packageDirectory,
       timeoutMs: CHECK_TIMEOUT_MS,
     });

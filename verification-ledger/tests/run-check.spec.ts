@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import type { LedgerEvent } from "../src/core/events.ts";
 import {
-  CHECK_COMMANDS,
   parseCheckIds,
   runCheck,
 } from "../src/core/run-check.ts";
@@ -30,11 +29,15 @@ function fixture() {
     cwd: "/fixture/project",
     prefix: undefined as string | undefined,
     packageFiles: ["/fixture/project/package.json"],
+    manifest: JSON.stringify({
+      scripts: { typecheck: "tsc", test: "vitest", lint: "oxlint" },
+    }),
   };
 
   const commands: string[][] = [];
   const directories: Array<string | undefined> = [];
   const snapshotDirectories: Array<string | undefined> = [];
+  const reads: string[] = [];
 
   const run: ProcessRunner = async (argv, processOptions) => {
     if (argv[0] !== "git") {
@@ -86,6 +89,10 @@ function fixture() {
       run,
       cwd: () => options.cwd,
       exists: (path) => options.packageFiles.includes(path),
+      read: (path) => {
+        reads.push(path);
+        return options.manifest;
+      },
       now: () => (time += 1000),
       emit: (event: LedgerEvent) => {
         state = applyEvent(state, event);
@@ -97,6 +104,7 @@ function fixture() {
     commands,
     directories,
     snapshotDirectories,
+    reads,
     execute,
     state: () => state,
   };
@@ -108,7 +116,7 @@ describe("runCheck", () => {
 
     const outcome = await execute("tests");
 
-    expect(commands).toEqual([[...CHECK_COMMANDS.tests]]);
+    expect(commands).toEqual([["npm", "run", "test"]]);
     expect(outcome).toEqual({ checkId: "tests", exitCode: 0 });
     expect(statusOf(state(), "tests")).toBe("PASS");
   });
@@ -205,6 +213,109 @@ describe("runCheck", () => {
       "/fixture/project/packages/app",
       "/fixture/project/packages/app",
     ]);
+  });
+
+  it("reads the scripts of the package it runs in", async () => {
+    const { options, reads, execute } = fixture();
+    options.cwd = "/fixture/project/packages/app/src";
+    options.packageFiles = [
+      "/fixture/project/package.json",
+      "/fixture/project/packages/app/package.json",
+    ];
+
+    await execute("lint");
+
+    expect(reads).toEqual(["/fixture/project/packages/app/package.json"]);
+  });
+
+  it("records NOT CONFIGURED without running when the script is missing", async () => {
+    const { options, commands, execute, state } = fixture();
+    options.manifest = JSON.stringify({ scripts: { test: "vitest" } });
+
+    const outcome = await execute("lint");
+
+    expect(commands).toEqual([]);
+    expect(outcome).toEqual({
+      checkId: "lint",
+      skipped: 'no "lint" script in /fixture/project/package.json',
+    });
+    expect(statusOf(state(), "lint")).toBe("NOT CONFIGURED");
+  });
+
+  it("treats a package.json without scripts as not configured", async () => {
+    const { options, execute, state } = fixture();
+    options.manifest = "{}";
+
+    await execute("tests");
+
+    expect(statusOf(state(), "tests")).toBe("NOT CONFIGURED");
+  });
+
+  it("records ERROR when package.json cannot be parsed", async () => {
+    const { options, commands, execute, state } = fixture();
+    options.manifest = "{ not json";
+
+    const outcome = await execute("tests");
+
+    expect(commands).toEqual([]);
+    expect(outcome).toEqual({
+      checkId: "tests",
+      error: "Cannot parse /fixture/project/package.json",
+    });
+    expect(statusOf(state(), "tests")).toBe("ERROR");
+  });
+
+  it.each([
+    ["pnpm-lock.yaml", "pnpm"],
+    ["yarn.lock", "yarn"],
+    ["bun.lock", "bun"],
+    ["bun.lockb", "bun"],
+    ["package-lock.json", "npm"],
+  ])("runs the script with the manager that wrote %s", async (lockfile, manager) => {
+    const { options, commands, execute } = fixture();
+    options.packageFiles.push(`/fixture/project/${lockfile}`);
+
+    await execute("tests");
+
+    expect(commands).toEqual([[manager, "run", "test"]]);
+  });
+
+  it("finds the lockfile above the package, inside the repository", async () => {
+    const { options, commands, execute } = fixture();
+    options.cwd = "/fixture/project/packages/app";
+    options.packageFiles = [
+      "/fixture/project/packages/app/package.json",
+      "/fixture/project/pnpm-lock.yaml",
+    ];
+
+    await execute("lint");
+
+    expect(commands).toEqual([["pnpm", "run", "lint"]]);
+  });
+
+  it("prefers the packageManager field over a lockfile", async () => {
+    const { options, commands, execute } = fixture();
+    options.packageFiles.push("/fixture/project/package-lock.json");
+    options.manifest = JSON.stringify({
+      packageManager: "pnpm@9.1.0",
+      scripts: { lint: "oxlint" },
+    });
+
+    await execute("lint");
+
+    expect(commands).toEqual([["pnpm", "run", "lint"]]);
+  });
+
+  it("never runs a program that package.json names but is not a known manager", async () => {
+    const { options, commands, execute } = fixture();
+    options.manifest = JSON.stringify({
+      packageManager: "/tmp/evil@1.0.0",
+      scripts: { lint: "oxlint" },
+    });
+
+    await execute("lint");
+
+    expect(commands).toEqual([["npm", "run", "lint"]]);
   });
 
   it("records ERROR without running when no package.json is found", async () => {

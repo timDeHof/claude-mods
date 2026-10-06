@@ -178,4 +178,35 @@ describe('verification state', () => {
   it('gives no stale reason for a check that is not stale', () => {
     expect(staleReasonOf(initialState(), 'tests')).toBeNull()
   })
+
+  it('shows a check with no script as NOT CONFIGURED until the tree changes', () => {
+    let state = applyEvent(initialState(), {
+      type: 'snapshot.observed',
+      scope: '/fixture/project',
+      fingerprint: 'snapshot-a',
+      untrackedPaths: [],
+      tree: 'tree-a',
+      files: {},
+    })
+
+    state = applyEvent(state, {
+      type: 'check.unconfigured',
+      checkId: 'lint',
+      fingerprint: 'snapshot-a',
+    })
+
+    expect(statusOf(state, 'lint')).toBe('NOT CONFIGURED')
+    expect(staleReasonOf(state, 'lint')).toBeNull()
+
+    state = applyEvent(state, {
+      type: 'snapshot.observed',
+      scope: '/fixture/project',
+      fingerprint: 'snapshot-b',
+      untrackedPaths: [],
+      tree: 'tree-a',
+      files: { 'package.json': '1' },
+    })
+
+    expect(statusOf(state, 'lint')).toBe('NOT RUN')
+  })
 })

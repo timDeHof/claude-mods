@@ -7,6 +7,7 @@ export type CheckStatus =
   | 'FAIL'
   | 'STALE'
   | 'ERROR'
+  | 'NOT CONFIGURED'
   | 'UNKNOWN'
 
 export interface CheckRecord {
@@ -33,6 +34,8 @@ export interface LedgerState {
   currentFiles: Record<string, string>
   snapshotError: string | null
   checks: Partial<Record<CheckId, CheckRecord>>
+  // The fingerprint at which a check was found to have no script.
+  unconfigured: Partial<Record<CheckId, string>>
 }
 
 export function initialState(): LedgerState {
@@ -44,6 +47,7 @@ export function initialState(): LedgerState {
     currentFiles: {},
     snapshotError: null,
     checks: {},
+    unconfigured: {},
   }
 }
 
@@ -83,9 +87,20 @@ export function applyEvent(
         snapshotError: event.message,
       }
 
+    case 'check.unconfigured':
+      return {
+        ...state,
+        checks: { ...state.checks, [event.checkId]: undefined },
+        unconfigured: {
+          ...state.unconfigured,
+          [event.checkId]: event.fingerprint,
+        },
+      }
+
     case 'check.started':
       return {
         ...state,
+        unconfigured: { ...state.unconfigured, [event.checkId]: undefined },
         checks: {
           ...state.checks,
           [event.checkId]: {
@@ -159,6 +174,11 @@ export function statusOf(
 
   if (record?.phase === 'running') return 'RUNNING'
   if (!state.currentFingerprint || state.snapshotError) return 'UNKNOWN'
+
+  if (state.unconfigured[checkId] === state.currentFingerprint) {
+    return 'NOT CONFIGURED'
+  }
+
   if (!record) return 'NOT RUN'
   if (record.phase === 'error') return 'ERROR'
 
