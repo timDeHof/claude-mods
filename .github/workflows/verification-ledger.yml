@@ -1,0 +1,54 @@
+name: verification-ledger
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verification-ledger-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The Claude Code release whose `claude plugin` commands these steps use.
+  CLAUDE_CODE_VERSION: 2.1.291
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: verification-ledger
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: verification-ledger/package-lock.json
+
+      - run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm test
+
+      # `npm run typecheck` is not run here. It needs the claude-code type
+      # declarations, which Claude Code writes to .claude-plugin/types/ when
+      # a session loads the plugin, and that directory is not committed.
+
+      - name: Install Claude Code
+        run: npm install --global "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+
+      - name: Validate the plugin
+        run: claude plugin validate --strict .
+
+      - name: Plugin tests
+        run: claude plugin test
