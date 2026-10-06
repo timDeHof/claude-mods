@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { On } from 'claude-code'
 
-import { EMPTY, gateLine, label } from '../core/ticket'
+import { EMPTY, PANE, gateLine, label } from '../core/ticket'
 
 // The pending and the accepted ticket and the globs edits are held to. Each
 // file that reads it names it here: the validator reads a reference only in
@@ -18,6 +18,11 @@ export function band(on: On): void {
     if (e.props.hasSurvey || ticket === null) return next(e)
 
     const { Box, Button, Text } = $.ui.resolve(e)
+    // The desktop has the pane for the ticket's text and scope.
+    const details =
+      e.surface === 'desktop' ? (
+        <Button key="details" label="Details" onPress={() => $.ui.open(PANE)} />
+      ) : null
 
     if (now.pending !== null) {
       return (
@@ -40,15 +45,17 @@ export function band(on: On): void {
             label="Discard"
             onPress={() => update($, focus, held => ({ ...held, pending: null }))}
           />
+          {details}
         </Box>
       )
     }
 
     return (
-      <Box>
+      <Box gap={1}>
         <Text dimColor wrap="truncate-end">
           Ticket: {label(ticket)} · {gateLine(now.scope)}
         </Text>
+        {details}
       </Box>
     )
   })

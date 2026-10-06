@@ -4,7 +4,7 @@ import type { EngineInterface, On } from 'claude-code'
 import type { Ticket } from '../../types'
 import { parseArgs } from '../core/args'
 import { PENDING_NOTE } from '../core/prompts'
-import { EMPTY, gateLine, issueTicket, label, textTicket } from '../core/ticket'
+import { EMPTY, PANE, gateLine, issueTicket, label, textTicket } from '../core/ticket'
 
 // The pending and the accepted ticket and the globs edits are held to. Each
 // file that reads it names it here: the validator reads a reference only in
@@ -39,6 +39,18 @@ async function readIssue($: EngineInterface, number: number): Promise<Ticket | s
       : `gh could not read issue ${number}: ${ran.stderr.trim()}`
   } catch (error) {
     return `gh could not read issue ${number}: ${String(error)}`
+  }
+}
+
+// Opens the pane where the desktop draws; the terminal keeps to its band. The
+// ticket is set whether or not a pane could be opened for it.
+async function showPane($: EngineInterface): Promise<void> {
+  try {
+    const surfaces = await $.session.surfaces()
+
+    if (surfaces.includes('desktop')) await $.ui.open(PANE)
+  } catch {
+    // Nothing draws a pane here.
   }
 }
 
@@ -103,6 +115,7 @@ export function command(on: On): void {
     if (typeof ticket === 'string') return { text: ticket }
 
     await update($, focus, held => ({ ...held, pending: ticket }))
+    await showPane($)
 
     return {
       text: [

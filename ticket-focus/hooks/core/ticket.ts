@@ -52,3 +52,22 @@ export function label(ticket: Ticket): string {
 export function gateLine(scope: readonly string[]): string {
   return scope.length === 0 ? 'edits not gated' : `edits: ${scope.join(', ')}`
 }
+
+// The pane the desktop draws the ticket in.
+export const PANE = { id: 'ticket-focus', title: 'Ticket' } as const
+
+// The globs a line of text names, separated by spaces.
+export function globsOf(text: string): string[] {
+  return text.trim().split(/\s+/).filter(Boolean)
+}
+
+// What a submitted scope does to what is held: it accepts a pending ticket
+// with those globs, else changes the globs of the accepted one.
+export function settle(globs: string[]): (held: Focus) => Focus {
+  return held =>
+    held.pending !== null
+      ? { pending: null, accepted: held.pending, scope: globs }
+      : held.accepted !== null
+        ? { ...held, scope: globs }
+        : held
+}

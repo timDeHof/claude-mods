@@ -34,6 +34,9 @@ function world(on: On) {
     systems: [] as string[],
     spawned: [] as string[],
     review: 'OK',
+    // Where the session draws, and the panes opened.
+    surfaces: ['terminal'] as ('terminal' | 'desktop')[],
+    opened: [] as unknown[],
     // Paths that lead nowhere, and the links a directory holds.
     missing: [] as string[],
     links: {} as Record<string, string[]>,
@@ -81,6 +84,12 @@ function world(on: On) {
       isLink: true,
     })),
   }))
+  on('session.surfaces', () => ({ value: seen.surfaces }))
+  on('ui.open', ($, e) => {
+    seen.opened.push(e)
+
+    return { value: { isPlaced: true as const } }
+  })
   on('process.run', () => ({
     value: {
       exitCode: 0,
@@ -549,4 +558,88 @@ test('a root spelled at another length is never read as a shorter path', () => {
     path: 'src/a.ts',
   })
   expect(within('/fixture/project', '/fixture/projects/a.ts')).toEqual({ where: 'outside' })
+})
+
+const PANE = {
+  component: 'Pane',
+  requestId: 'ticket-focus',
+  props: {
+    title: 'Ticket',
+    isFocused: false,
+    bodyColumns: 60,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 20 },
+    view: {},
+  },
+} as const
+
+test('/ticket opens the pane only where the desktop draws', async ($, on) => {
+  const seen = world(on)
+  await ticket($, 'Retry uploads')
+
+  expect(seen.opened).toEqual([])
+
+  seen.surfaces = ['terminal', 'desktop']
+  await ticket($, 'Retry uploads')
+
+  expect(seen.opened).toEqual([{ id: 'ticket-focus', title: 'Ticket' }])
+})
+
+test('the pane shows the ticket and takes its scope', async ($, on) => {
+  world(on)
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    await ticket($, 'clear')
+    await ticket($, 'Retry uploads\nOn the first 503.')
+
+    const ui = await $.ui.mount({ plugin: 'ticket-focus', surface, ...PANE })
+
+    expect(await ui.find({ type: 'Text', text: /On the first 503\./ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /pending, not binding yet/ })).toBeDefined()
+    expect((await ui.find({ type: 'Svg' })) !== undefined).toBe(surface === 'desktop')
+    expect((await ui.find({ key: 'scope' }))?.props.submitLabel).toBe('Accept ticket')
+
+    await ui.input({ key: 'scope', text: 'src/** tests' })
+
+    expect((await ticket($, '')).text).toContain('Accepted: Retry uploads (edits: src/**, tests)')
+    expect((await ui.find({ key: 'scope' }))?.props.submitLabel).toBe('Change scope')
+    expect(await ui.find({ key: 'discard' })).toBeUndefined()
+
+    await ui.input({ key: 'scope', text: '  ' })
+
+    expect((await ticket($, '')).text).toContain('Accepted: Retry uploads (edits not gated)')
+
+    await ui.press({ key: 'clear' })
+
+    expect((await ticket($, '')).text).toContain('No ticket.')
+    expect(await ui.find({ type: 'Text', text: /No ticket\. Set one with \/ticket\./ })).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('the desktop band opens the pane', async ($, on) => {
+  const seen = world(on)
+  await ticket($, 'Retry uploads')
+
+  const BAND = {
+    component: 'AbovePrompt',
+    props: {
+      hasSurvey: false,
+      isWorking: false,
+      maxRows: 10,
+      bodyColumns: 80,
+      scroll: { offset: 0, bodyRows: 10 },
+      view: {},
+    },
+  } as const
+  const terminal = await $.ui.mount({ plugin: 'ticket-focus', surface: 'terminal', ...BAND })
+
+  expect(await terminal.find({ key: 'details' })).toBeUndefined()
+  await terminal.unmount()
+
+  const desktop = await $.ui.mount({ plugin: 'ticket-focus', surface: 'desktop', ...BAND })
+
+  await desktop.press({ key: 'details' })
+  expect(seen.opened).toEqual([{ id: 'ticket-focus', title: 'Ticket' }])
+  await desktop.unmount()
 })
