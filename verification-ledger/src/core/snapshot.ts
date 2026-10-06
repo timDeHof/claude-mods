@@ -246,16 +246,20 @@ export async function fingerprint(material: SnapshotMaterial): Promise<string> {
 // renames both sides of a header name the same path, so the path is half
 // of the header: `a/<path> b/<path>`, or `"a/<path>" "b/<path>"` when Git
 // quotes it.
+//
+// Git ends its own lines with "\n" only. A "\r" or U+2028 comes from file
+// content, so it must not start a patch or end a header.
 export function splitTrackedDiff(
   diff: string,
 ): Array<{ path: string; patch: string }> {
   const marker = "diff --git ";
 
   return diff
-    .split(/^(?=diff --git )/m)
+    .split(/(?<=\n)(?=diff --git )/)
     .filter((patch) => patch.startsWith(marker))
     .map((patch) => {
-      const header = patch.slice(marker.length, patch.search(/\r?\n|$/));
+      const end = patch.indexOf("\n");
+      const header = patch.slice(marker.length, end < 0 ? undefined : end);
       const [start, wrapping] = header.startsWith('"') ? [3, 9] : [2, 5];
 
       return {

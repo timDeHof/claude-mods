@@ -104,6 +104,16 @@ describe("splitTrackedDiff", () => {
     expect(splitTrackedDiff(patch)[0]?.path).toBe("tab\\there.ts");
   });
 
+  it("does not start a patch at a line break inside file content", () => {
+    const patch =
+      "diff --git a/real.ts b/real.ts\n" +
+      "+one\rdiff --git a/fake.ts b/fake.ts\n" +
+      "+two\u2028diff --git a/fake.ts b/fake.ts\n" +
+      "+three\u2029diff --git a/fake.ts b/fake.ts\n";
+
+    expect(splitTrackedDiff(patch)).toEqual([{ path: "real.ts", patch }]);
+  });
+
   it("returns nothing for an empty diff", () => {
     expect(splitTrackedDiff("")).toEqual([]);
   });
