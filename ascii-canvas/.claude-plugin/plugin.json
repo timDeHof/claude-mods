@@ -1,0 +1,6 @@
+{
+  "name": "ascii-canvas",
+  "version": "0.1.0",
+  "description": "A drawing editor in a pane: diagrams, UI mocks and text graphics as editable boxes, lines, arrows and text, exported as plain text.",
+  "types": "./types/index.d.ts"
+}

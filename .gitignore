@@ -1,0 +1,10 @@
+**/node_modules/
+**/coverage/
+**/dist/
+**/.claude-plugin/types/
+
+.DS_Store
+
+.env
+.env.*
+!.env.example
