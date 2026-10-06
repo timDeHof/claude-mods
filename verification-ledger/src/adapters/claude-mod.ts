@@ -1,7 +1,10 @@
 import type { Register } from "claude-code";
 
-import { parseCheckIds, runCheck } from "../core/run-check.ts";
-import { collectGitSnapshot } from "../core/snapshot.ts";
+import {
+  collectPackageSnapshot,
+  parseCheckIds,
+  runCheck,
+} from "../core/run-check.ts";
 import { applyEvent, initialState } from "../core/verification-state.ts";
 import { buildLedgerView, formatLedger } from "../ui/verification-pane.ts";
 
@@ -55,9 +58,11 @@ export const register: Register = (on) => {
     collecting = true;
 
     try {
-      const snapshot = await collectGitSnapshot((argv, options) =>
-        $.process.run(argv, options),
-      );
+      const { snapshot } = await collectPackageSnapshot({
+        run: (argv, options) => $.process.run(argv, options),
+        cwd: () => $.session.cwd(),
+        exists: (path) => $.fs.exists(path),
+      });
 
       state = applyEvent(state, {
         type: "snapshot.observed",
@@ -70,6 +75,7 @@ export const register: Register = (on) => {
       return {
         text: [
           `Repository: ${snapshot.repositoryRoot}`,
+          `Scope: ${snapshot.scope}`,
           `HEAD: ${snapshot.head}`,
           `Fingerprint: ${snapshot.fingerprint}`,
           "",

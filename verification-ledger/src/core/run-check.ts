@@ -1,6 +1,9 @@
 import type { CheckId, LedgerEvent } from "./events.ts";
 import {
   collectGitSnapshot,
+  findRepositoryPrefix,
+  findRepositoryRoot,
+  type GitSnapshot,
   type ProcessResult,
   type ProcessRunner,
 } from "./snapshot.ts";
@@ -42,44 +45,54 @@ function outputTailOf({ stdout, stderr }: ProcessResult): string[] {
     .slice(-OUTPUT_TAIL_LINES);
 }
 
-function parentOf(directory: string): string | undefined {
-  const cut = Math.max(
-    directory.lastIndexOf("/"),
-    directory.lastIndexOf("\\"),
-  );
-
-  if (cut < 0 || cut === directory.length - 1) {
-    return undefined;
-  }
-
-  // Keep the separator when the parent is a root: "/" or "C:\".
-  const isRoot = cut === 0 || /^[A-Za-z]:$/.test(directory.slice(0, cut));
-
-  return directory.slice(0, isRoot ? cut + 1 : cut);
-}
-
+// Searches from the session's directory up to the repository root. The
+// candidates are built from Git's own root and prefix, so a session path
+// that reaches the repository through a symlink cannot lead above the root.
 export async function findPackageDirectory(
-  start: string,
   repositoryRoot: string,
+  prefix: string,
   exists: RunCheckDependencies["exists"],
 ): Promise<string | undefined> {
-  const separator = start.includes("/") ? "/" : "\\";
+  const base = repositoryRoot.replace(/\/$/, "");
+  const segments = prefix.split("/").filter(Boolean);
 
-  for (
-    let directory: string | undefined = start;
-    directory !== undefined;
-    directory = directory === repositoryRoot ? undefined : parentOf(directory)
-  ) {
-    const manifest = /[\\/]$/.test(directory)
-      ? `${directory}package.json`
-      : `${directory}${separator}package.json`;
+  for (let depth = segments.length; depth >= 0; depth -= 1) {
+    const directory = [base, ...segments.slice(0, depth)].join("/");
 
-    if (await exists(manifest)) {
-      return directory;
+    if (await exists(`${directory}/package.json`)) {
+      return directory || "/";
     }
   }
 
   return undefined;
+}
+
+export interface PackageSnapshot {
+  snapshot: GitSnapshot;
+  start: string;
+  packageDirectory: string | undefined;
+}
+
+// Snapshots the package the session is in, or the whole repository when
+// no package.json is found.
+export async function collectPackageSnapshot({
+  run,
+  cwd,
+  exists,
+}: Pick<RunCheckDependencies, "run" | "cwd" | "exists">): Promise<PackageSnapshot> {
+  const start = await cwd();
+  const repositoryRoot = await findRepositoryRoot(run, start);
+  const packageDirectory = await findPackageDirectory(
+    repositoryRoot,
+    await findRepositoryPrefix(run, start),
+    exists,
+  );
+
+  return {
+    snapshot: await collectGitSnapshot(run, packageDirectory ?? repositoryRoot),
+    start,
+    packageDirectory,
+  };
 }
 
 export function parseCheckIds(args: string): CheckId[] {
@@ -104,16 +117,16 @@ export async function runCheck(
   checkId: CheckId,
   { run, cwd, exists, now, emit }: RunCheckDependencies,
 ): Promise<CheckOutcome> {
-  let fingerprintBefore: string;
-  let repositoryRoot: string;
-  let untrackedBefore: string[];
+  let before: GitSnapshot;
+  let start: string;
+  let packageDirectory: string | undefined;
 
   try {
     ({
-      fingerprint: fingerprintBefore,
-      repositoryRoot,
-      untrackedPath: untrackedBefore,
-    } = await collectGitSnapshot(run));
+      snapshot: before,
+      start,
+      packageDirectory,
+    } = await collectPackageSnapshot({ run, cwd, exists }));
   } catch (error) {
     const message = messageOf(error);
     emit({ type: "snapshot.failed", message });
@@ -122,13 +135,13 @@ export async function runCheck(
 
   emit({
     type: "snapshot.observed",
-    fingerprint: fingerprintBefore,
-    untrackedPaths: untrackedBefore,
+    fingerprint: before.fingerprint,
+    untrackedPaths: before.untrackedPath,
   });
   emit({
     type: "check.started",
     checkId,
-    fingerprint: fingerprintBefore,
+    fingerprint: before.fingerprint,
     startedAt: await now(),
   });
 
@@ -136,13 +149,6 @@ export async function runCheck(
   let outputTail: string[];
 
   try {
-    const start = await cwd();
-    const packageDirectory = await findPackageDirectory(
-      start,
-      repositoryRoot,
-      exists,
-    );
-
     if (packageDirectory === undefined) {
       throw new Error(`No package.json found in ${start} or above it`);
     }
@@ -170,7 +176,7 @@ export async function runCheck(
 
   try {
     ({ fingerprint: fingerprintAfter, untrackedPath: untrackedAfter } =
-      await collectGitSnapshot(run));
+      await collectGitSnapshot(run, before.scope));
   } catch (error) {
     // Without a fingerprint the result cannot be tied to a tree.
     const message = messageOf(error);

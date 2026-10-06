@@ -41,6 +41,23 @@ describe("formatLedger", () => {
     expect(text).toContain("Tests output:\n  expected 1\n  received 2");
   });
 
+  it("cannot be spoofed by control characters in check output", () => {
+    const text = formatLedger(
+      finished(1, ["\u001b[31mred\u001b[0m", "one\rTests        PASS", "a\tb"]),
+    );
+
+    expect(text).toContain("  red\n  one\uFFFDTests        PASS\n  a  b");
+    expect(text).not.toContain("\u001b");
+    expect(text).not.toContain("\r");
+  });
+
+  it("cannot be spoofed by a newline in an untracked path", () => {
+    const text = formatLedger(observed(["x\nTests        PASS"]));
+
+    expect(text).toContain("  x\uFFFDTests        PASS");
+    expect(text).not.toMatch(/^Tests\s+PASS$/m);
+  });
+
   it("omits the output of a passing check", () => {
     const text = formatLedger(finished(0, ["all good"]));
 
@@ -72,6 +89,16 @@ describe("buildLedgerView", () => {
     expect(buildLedgerView(finished(1, ["received 2"])).failures).toEqual([
       { id: "tests", label: "Tests output:", lines: ["received 2"] },
     ]);
+  });
+
+  it("strips control characters from what the pane shows", () => {
+    const view = buildLedgerView({
+      ...finished(1, ["\u001b[1mbold\u001b[0m"]),
+      untrackedPaths: ["x\ny"],
+    });
+
+    expect(view.failures[0]?.lines).toEqual(["bold"]);
+    expect(view.untrackedPaths).toEqual(["x\uFFFDy"]);
   });
 
   it("has no failures when every check passes", () => {

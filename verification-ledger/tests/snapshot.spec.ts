@@ -5,7 +5,8 @@ import { fingerprint, type SnapshotMaterial } from "../src/core/snapshot.ts";
 function fixture(): SnapshotMaterial {
   return {
     repositoryRoot: "/fixture/project",
-    head: "a".repeat(40),
+    scope: "/fixture/project",
+    tree: "a".repeat(40),
     trackedDiff: "",
     untracked: [],
   };
@@ -28,6 +29,13 @@ describe("snapshot fingerprint", () => {
       ...original,
       trackedDiff: "changed source content",
     };
+
+    expect(await fingerprint(changed)).not.toBe(await fingerprint(original));
+  });
+
+  it("changes when the scope tree changes", async () => {
+    const original = fixture();
+    const changed = { ...original, tree: "b".repeat(40) };
 
     expect(await fingerprint(changed)).not.toBe(await fingerprint(original));
   });

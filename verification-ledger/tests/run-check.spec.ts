@@ -27,11 +27,13 @@ function fixture() {
     editDuringCheck: false,
     failToStart: false,
     cwd: "/fixture/project",
+    prefix: undefined as string | undefined,
     packageFiles: ["/fixture/project/package.json"],
   };
 
   const commands: string[][] = [];
   const directories: Array<string | undefined> = [];
+  const snapshotDirectories: Array<string | undefined> = [];
 
   const run: ProcessRunner = async (argv, processOptions) => {
     if (argv[0] !== "git") {
@@ -54,8 +56,18 @@ function fixture() {
     }
 
     if (argv.includes("--show-toplevel")) return success("/fixture/project\n");
+
+    if (argv.includes("--show-prefix")) {
+      const inside = options.cwd.slice("/fixture/project/".length);
+      return success(`${options.prefix ?? (inside ? `${inside}/` : "")}\n`);
+    }
     if (argv.includes("rev-parse")) return success(`${"a".repeat(40)}\n`);
-    if (argv.includes("diff")) return success(options.diff);
+
+    if (argv.includes("diff")) {
+      snapshotDirectories.push(processOptions?.cwd);
+      return success(options.diff);
+    }
+
     if (argv.includes("ls-files")) return success(options.untracked.join("\0"));
 
     if (argv.includes("hash-object")) {
@@ -79,7 +91,14 @@ function fixture() {
       },
     });
 
-  return { options, commands, directories, execute, state: () => state };
+  return {
+    options,
+    commands,
+    directories,
+    snapshotDirectories,
+    execute,
+    state: () => state,
+  };
 }
 
 describe("runCheck", () => {
@@ -170,6 +189,22 @@ describe("runCheck", () => {
     expect(statusOf(state(), "lint")).toBe("PASS");
   });
 
+  it("fingerprints the package directory before and after the check", async () => {
+    const { options, snapshotDirectories, execute } = fixture();
+    options.cwd = "/fixture/project/packages/app/src";
+    options.packageFiles = [
+      "/fixture/project/package.json",
+      "/fixture/project/packages/app/package.json",
+    ];
+
+    await execute("lint");
+
+    expect(snapshotDirectories).toEqual([
+      "/fixture/project/packages/app",
+      "/fixture/project/packages/app",
+    ]);
+  });
+
   it("records ERROR without running when no package.json is found", async () => {
     const { options, commands, execute, state } = fixture();
     options.packageFiles = [];
@@ -182,6 +217,28 @@ describe("runCheck", () => {
       error: "No package.json found in /fixture/project or above it",
     });
     expect(statusOf(state(), "lint")).toBe("ERROR");
+  });
+
+  it("stays inside the repository when the session path is a symlink", async () => {
+    const { options, commands, execute, state } = fixture();
+    options.cwd = "/link/project/src";
+    options.prefix = "src/";
+    options.packageFiles = ["/link/package.json", "/package.json"];
+
+    await execute("lint");
+
+    expect(commands).toEqual([]);
+    expect(statusOf(state(), "lint")).toBe("ERROR");
+  });
+
+  it("finds the package through a symlinked session path", async () => {
+    const { options, directories, execute } = fixture();
+    options.cwd = "/link/project/src";
+    options.prefix = "src/";
+
+    await execute("lint");
+
+    expect(directories).toEqual(["/fixture/project"]);
   });
 
   it("does not use a package.json above the repository root", async () => {

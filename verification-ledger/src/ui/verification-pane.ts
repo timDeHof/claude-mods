@@ -55,9 +55,27 @@ export interface LedgerView {
   hint: string;
 }
 
+const ANSI_SEQUENCE = new RegExp(
+  `${String.fromCharCode(27)}\\[[0-9;?]*[ -/]*[@-~]`,
+  "g",
+);
+
+// Check output and file names come from the repository. Left as they are,
+// a newline or escape sequence in one could draw a fake status row.
+function printable(text: string): string {
+  return text
+    .replace(ANSI_SEQUENCE, "")
+    .replaceAll("\t", "  ")
+    .replace(/\p{Cc}/gu, "\uFFFD");
+}
+
+function untrackedOf(state: LedgerState): string[] {
+  return state.untrackedPaths.map(printable);
+}
+
 function failuresOf(state: LedgerState): LedgerFailure[] {
   return CHECKS.flatMap(({ id, label }) => {
-    const lines = state.checks[id]?.outputTail ?? [];
+    const lines = (state.checks[id]?.outputTail ?? []).map(printable);
 
     return statusOf(state, id) === "FAIL" && lines.length > 0
       ? [{ id, label: `${label} output:`, lines }]
@@ -83,7 +101,7 @@ export function formatLedger(state: LedgerState): string {
 
   if (state.currentFingerprint) {
     lines.push("", `Untracked files: ${state.untrackedPaths.length}`);
-    lines.push(...state.untrackedPaths.map((path) => `  ${path}`));
+    lines.push(...untrackedOf(state).map((path) => `  ${path}`));
   }
 
   if (state.snapshotError) {
@@ -119,7 +137,7 @@ export function buildLedgerView(state: LedgerState): LedgerView {
     untrackedLabel: state.currentFingerprint
       ? `Untracked files: ${state.untrackedPaths.length}`
       : null,
-    untrackedPaths: state.untrackedPaths,
+    untrackedPaths: untrackedOf(state),
     error: state.snapshotError,
     hint: "/verify-run to run checks • /verify-snapshot to refresh • /verify-summary for text",
   };

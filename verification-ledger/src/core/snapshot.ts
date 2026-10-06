@@ -18,13 +18,15 @@ export type ProcessRunner = (
 
 export interface SnapshotMaterial {
   repositoryRoot: string;
-  head: string;
+  scope: string;
+  tree: string;
   trackedDiff: string;
   untracked: Array<{ path: string; hash: string }>;
 }
 
 export interface GitSnapshot {
   repositoryRoot: string;
+  scope: string;
   head: string;
   fingerprint: string;
   untrackedCount: number;
@@ -52,10 +54,10 @@ function removeFinalLineEnding(value: string): string {
   return value.replace(/\r?\n$/, "");
 }
 
-export async function collectGitSnapshot(
+export async function findRepositoryRoot(
   run: ProcessRunner,
   cwd?: string,
-): Promise<GitSnapshot> {
+): Promise<string> {
   const repositoryRoot = removeFinalLineEnding(
     checkedOutput(
       await run(["git", "rev-parse", "--show-toplevel"], {
@@ -70,8 +72,38 @@ export async function collectGitSnapshot(
     throw new Error("Git returned an empty repository root");
   }
 
+  return repositoryRoot;
+}
+
+// Where `cwd` sits inside the repository, as Git resolves it: "" at the
+// root, otherwise a "/"-separated path with a trailing "/".
+export async function findRepositoryPrefix(
+  run: ProcessRunner,
+  cwd?: string,
+): Promise<string> {
+  return removeFinalLineEnding(
+    checkedOutput(
+      await run(["git", "rev-parse", "--show-prefix"], {
+        cwd,
+        timeoutMs: 30_000,
+      }),
+      "Find position in repository",
+    ),
+  );
+}
+
+// The snapshot covers `scope` only: Git runs there, paths are relative to
+// it, and nothing outside it reaches the fingerprint.
+export async function collectGitSnapshot(
+  run: ProcessRunner,
+  scope?: string,
+): Promise<GitSnapshot> {
+  const repositoryRoot = await findRepositoryRoot(run, scope);
+
+  scope ??= repositoryRoot;
+
   const options: ProcessOptions = {
-    cwd: repositoryRoot,
+    cwd: scope,
     timeoutMs: 30_000,
   };
 
@@ -81,6 +113,17 @@ export async function collectGitSnapshot(
       "Read HEAD; the repository needs at least one commit",
     ),
   );
+
+  // The scope's tree stands in for HEAD in the fingerprint, so a commit
+  // that leaves the scope untouched does not change it. A directory that
+  // HEAD does not contain has no tree.
+  const treeResult = await run(
+    ["git", "rev-parse", "--verify", "--quiet", "HEAD:./"],
+    options,
+  );
+
+  const tree =
+    treeResult.exitCode === 0 ? removeFinalLineEnding(treeResult.stdout) : "";
 
   const trackedDiff = checkedOutput(
     await run(
@@ -93,10 +136,12 @@ export async function collectGitSnapshot(
         "--binary",
         "--no-color",
         "--no-renames",
+        "--relative",
         "--src-prefix=a/",
         "--dst-prefix=b/",
         "HEAD",
         "--",
+        ".",
       ],
       options,
     ),
@@ -154,12 +199,14 @@ export async function collectGitSnapshot(
 
   return {
     repositoryRoot,
+    scope,
     head,
     untrackedCount: untracked.length,
     untrackedPath: untracked.map((f) => f.path),
     fingerprint: await fingerprint({
       repositoryRoot,
-      head,
+      scope,
+      tree,
       trackedDiff,
       untracked,
     }),
