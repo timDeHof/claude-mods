@@ -12,7 +12,6 @@ import {
   isOwn,
   isPlaceable,
   isSaves,
-  isUnder,
   packed,
   resolve,
   rewindPlan,
@@ -258,9 +257,9 @@ export const register: Register = on => {
     const root = await realOf($, cwd)
     const path = await placed($, String('notebook_path' in e ? e.notebook_path : e.file_path), cwd)
 
-    // A file whose place cannot be told, or outside the project, is not
-    // covered: no copy of it is brought into the project.
-    if (root === undefined || path === undefined || !isUnder(path, root, cwd)) return next(e)
+    // A file whose place cannot be told is not covered. One outside the
+    // project is: its copy sits in the project like any other.
+    if (root === undefined || path === undefined) return next(e)
 
     if (isOwn(path, root)) {
       return { deny: `Save Point keeps its copies there: ${shownOf(path, root)} is not yours to write.` }

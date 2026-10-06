@@ -55,7 +55,7 @@ export function resolve(path: string, cwd: string): string {
 export const folderOf = (cwd: string): string => resolve('.claude/save-points', cwd)
 export const ignoreOf = (cwd: string): string => resolve('.claude/save-points/.gitignore', cwd)
 
-export const isUnder = (path: string, folder: string, cwd: string): boolean =>
+const isUnder = (path: string, folder: string, cwd: string): boolean =>
   path === folder || path.startsWith(`${folder}${separatorOf(cwd)}`)
 
 // Whether `path` is one of the mod's own files, which the agent may not write.

@@ -318,7 +318,7 @@ test('the agent may not write into the save points own folder', async ($, on) =>
   expect((await run($, 'savepoints')).text).toBe('Save point 1: poke\n  a.txt')
 })
 
-test('a file is covered where its path lands, and only inside the project', async ($, on) => {
+test('a file is covered where its path lands, outside the project too', async ($, on) => {
   const seen = world(on, { 'docs/a.txt': 'one' })
 
   seen.files['/elsewhere/rc'] = 'old'
@@ -329,14 +329,23 @@ test('a file is covered where its path lands, and only inside the project', asyn
   await write($, 'out/rc', 'new')
   await write($, '/elsewhere/rc', 'newer')
 
-  // One file under its real name, copied once. The file outside has no copy.
-  expect((await run($, 'savepoints')).text).toBe('Save point 1: through links\n  docs/a.txt')
-  expect(Object.values(seen.files).some(text => text.includes('"text":"old"'))).toBe(false)
+  // Each file once, under its real name, copied before its first change.
+  expect((await run($, 'savepoints')).text).toBe(
+    'Save point 1: through links\n  docs/a.txt, /elsewhere/rc',
+  )
 
   await run($, 'undo')
 
   expect(seen.files[`${CWD}/docs/a.txt`]).toBe('one')
-  expect(seen.files['/elsewhere/rc']).toBe('newer')
+  expect(seen.files['/elsewhere/rc']).toBe('old')
+})
+
+test('a path whose place cannot be told is changed without a copy', async ($, on) => {
+  world(on)
+  await say($, 'home')
+  await write($, '~/notes.txt', 'x')
+
+  expect((await run($, 'savepoints')).text).toContain('No save points yet.')
 })
 
 test('/savepoints hide and show the bar, and only the person can undo', async ($, on) => {
