@@ -15,6 +15,7 @@ describe('verification state', () => {
   it('marks an unchanged successful check PASS, then STALE', () => {
     let state = applyEvent(initialState(), {
       type: 'snapshot.observed',
+      scope: '/fixture/project',
       fingerprint: 'snapshot-a',
       untrackedPaths: [],
       tree: 'tree-a',
@@ -50,6 +51,7 @@ describe('verification state', () => {
 
     state = applyEvent(state, {
       type: 'snapshot.observed',
+      scope: '/fixture/project',
       fingerprint: 'snapshot-b',
       untrackedPaths: [],
       tree: 'tree-a',
@@ -62,6 +64,7 @@ describe('verification state', () => {
   it('keeps the untracked paths of the latest snapshot', () => {
     let state = applyEvent(initialState(), {
       type: 'snapshot.observed',
+      scope: '/fixture/project',
       fingerprint: 'snapshot-a',
       untrackedPaths: ['notes.md'],
       tree: 'tree-a',
@@ -69,6 +72,7 @@ describe('verification state', () => {
     })
 
     expect(state.untrackedPaths).toEqual(['notes.md'])
+    expect(state.scope).toBe('/fixture/project')
 
     state = applyEvent(state, {
       type: 'snapshot.failed',
@@ -76,6 +80,7 @@ describe('verification state', () => {
     })
 
     expect(state.untrackedPaths).toEqual([])
+    expect(state.scope).toBe('/fixture/project')
   })
 
   it('does not pass a check whose files changed during execution', () => {
@@ -131,6 +136,7 @@ describe('verification state', () => {
 
     return applyEvent(state, {
       type: 'snapshot.observed',
+      scope: '/fixture/project',
       fingerprint: 'snapshot-c',
       untrackedPaths: [],
       tree,

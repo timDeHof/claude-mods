@@ -24,6 +24,9 @@ export interface CheckRecord {
 }
 
 export interface LedgerState {
+  // The directory the latest snapshot covered. A failed snapshot keeps it,
+  // so the next one is taken in the same place.
+  scope: string | null
   currentFingerprint: string | null
   untrackedPaths: string[]
   currentTree: string | null
@@ -34,6 +37,7 @@ export interface LedgerState {
 
 export function initialState(): LedgerState {
   return {
+    scope: null,
     currentFingerprint: null,
     untrackedPaths: [],
     currentTree: null,
@@ -61,6 +65,7 @@ export function applyEvent(
     case 'snapshot.observed':
       return {
         ...state,
+        scope: event.scope,
         currentFingerprint: event.fingerprint,
         untrackedPaths: event.untrackedPaths,
         currentTree: event.tree,

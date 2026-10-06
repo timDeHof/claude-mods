@@ -135,6 +135,7 @@ export async function runCheck(
 
   emit({
     type: "snapshot.observed",
+    scope: before.scope,
     fingerprint: before.fingerprint,
     untrackedPaths: before.untrackedPath,
     tree: before.tree,

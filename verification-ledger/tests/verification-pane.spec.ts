@@ -11,6 +11,7 @@ import { buildLedgerView, formatLedger } from "../src/ui/verification-pane.ts";
 function observed(untrackedPaths: string[]) {
   return applyEvent(initialState(), {
     type: "snapshot.observed",
+    scope: "/fixture/project",
     fingerprint: "snapshot-a",
     untrackedPaths,
     tree: "tree-a",
@@ -73,6 +74,7 @@ function stale(
 
   return applyEvent(state, {
     type: "snapshot.observed",
+    scope: "/fixture/project",
     fingerprint: "snapshot-b",
     untrackedPaths: [],
     tree,

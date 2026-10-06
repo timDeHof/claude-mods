@@ -3,6 +3,7 @@ export type CheckId = 'typecheck' | 'tests' | 'lint'
 export type LedgerEvent =
   | {
       type: 'snapshot.observed'
+      scope: string
       fingerprint: string
       untrackedPaths: string[]
       tree: string

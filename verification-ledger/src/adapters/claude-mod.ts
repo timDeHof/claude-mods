@@ -5,7 +5,11 @@ import {
   parseCheckIds,
   runCheck,
 } from "../core/run-check.ts";
-import type { GitSnapshot } from "../core/snapshot.ts";
+import {
+  collectGitSnapshot,
+  type GitSnapshot,
+  type ProcessRunner,
+} from "../core/snapshot.ts";
 import { applyEvent, initialState } from "../core/verification-state.ts";
 import { buildLedgerView, formatLedger } from "../ui/verification-pane.ts";
 
@@ -17,18 +21,29 @@ let running = false;
 let refreshQueued = false;
 
 // Collects a snapshot and records it, or records why it could not be taken.
+// With a `scope` it snapshots that directory; without one it finds the
+// package the session is in.
 async function observeSnapshot(
   $: EngineInterface,
+  scope?: string,
 ): Promise<{ snapshot: GitSnapshot } | { message: string }> {
+  const run: ProcessRunner = (argv, options) => $.process.run(argv, options);
+
   try {
-    const { snapshot } = await collectPackageSnapshot({
-      run: (argv, options) => $.process.run(argv, options),
-      cwd: () => $.session.cwd(),
-      exists: (path) => $.fs.exists(path),
-    });
+    const snapshot =
+      scope === undefined
+        ? (
+            await collectPackageSnapshot({
+              run,
+              cwd: () => $.session.cwd(),
+              exists: (path) => $.fs.exists(path),
+            })
+          ).snapshot
+        : await collectGitSnapshot(run, scope);
 
     state = applyEvent(state, {
       type: "snapshot.observed",
+      scope: snapshot.scope,
       fingerprint: snapshot.fingerprint,
       untrackedPaths: snapshot.untrackedPath,
       tree: snapshot.tree,
@@ -51,10 +66,15 @@ async function observeSnapshot(
 }
 
 // Observes the tree again after something may have changed it. It waits
-// its turn behind a running snapshot or check run, and does nothing until
-// a snapshot has been asked for once.
+// its turn behind a running snapshot or check run.
+//
+// It runs Git only in the directory the last /verify-snapshot or
+// /verify-run covered, never wherever the session is now, so no Git
+// command runs unasked in a repository the person has not pointed it at.
 async function refreshSnapshot($: EngineInterface): Promise<void> {
-  if (!state.currentFingerprint && !state.snapshotError) {
+  const { scope } = state;
+
+  if (scope === null) {
     return;
   }
 
@@ -68,7 +88,7 @@ async function refreshSnapshot($: EngineInterface): Promise<void> {
   try {
     do {
       refreshQueued = false;
-      await observeSnapshot($);
+      await observeSnapshot($, scope);
     } while (refreshQueued);
   } finally {
     collecting = false;

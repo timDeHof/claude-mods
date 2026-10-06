@@ -7,9 +7,14 @@ const ok = (stdout: string) => ({
 // Stands in for the engine: a clean repository at /fixture/project whose
 // tracked diff and tool answers the test controls.
 function fakeRepository(on: Parameters<Parameters<typeof test>[1]>[1]) {
-  const world = { diff: '', snapshots: 0 }
+  const world = {
+    diff: '',
+    snapshots: 0,
+    cwd: '/fixture/project',
+    gitDirectories: [] as Array<string | undefined>,
+  }
 
-  on('session.cwd', () => ({ value: '/fixture/project' }))
+  on('session.cwd', () => ({ value: world.cwd }))
   on('clock.now', () => ({ value: 1000 }))
   on('fs.exists', ($, e) => ({
     value: e.path === '/fixture/project/package.json',
@@ -17,6 +22,9 @@ function fakeRepository(on: Parameters<Parameters<typeof test>[1]>[1]) {
 
   on('process.run', ($, e) => {
     if (e.argv[0] !== 'git') return ok('')
+
+    world.gitDirectories.push(e.init?.cwd)
+
     if (e.argv.includes('--show-toplevel')) return ok('/fixture/project\n')
     if (e.argv.includes('--show-prefix')) return ok('\n')
     if (e.argv.includes('rev-parse')) return ok(`${'a'.repeat(40)}\n`)
@@ -81,4 +89,18 @@ test('an edit collects a snapshot once one has been asked for', async ($, on) =>
   await $.tool.call(edit)
 
   expect(world.snapshots).toBe(before + 1)
+})
+
+test('an automatic snapshot stays in the directory that was asked for', async ($, on) => {
+  const world = fakeRepository(on)
+
+  await $.command.run({ command: 'verify-snapshot', args: '' })
+
+  world.cwd = '/elsewhere/untrusted'
+  world.gitDirectories.length = 0
+
+  await $.tool.call(edit)
+
+  expect(world.gitDirectories.length).toBeGreaterThan(0)
+  expect([...new Set(world.gitDirectories)]).toEqual(['/fixture/project'])
 })
