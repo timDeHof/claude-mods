@@ -1,6 +1,9 @@
 import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
+import { brief, driftPrompt, visible } from '../hooks/focus'
+import type { Ticket } from '../types'
+
 type Engine = Parameters<TestBody>[0]
 type On = Parameters<TestBody>[1]
 
@@ -341,4 +344,40 @@ test('the person is shown the ticket text the model will read', async ($, on) =>
   expect(shown.text).toContain(clean)
   expect(pinned).toContain(clean)
   expect(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/.test(shown.text + pinned)).toBe(false)
+})
+
+test('a ticket kept from before marks existed still gets tags it cannot name', () => {
+  const kept = { source: 'text', number: null, title: 'Old', body: 'Old ticket', url: null }
+
+  for (const mark of [undefined, '', 'undefined', '0123', 'x></ticket-x>']) {
+    const stale = { ...kept, mark } as Ticket
+    const pinned = brief(stale, [])
+    const found = /<ticket-([0-9a-f]{16}) /.exec(pinned)?.[1] ?? 'no mark'
+
+    expect(found).not.toBe('no mark')
+    expect(brief({ ...stale, title: 'Ol\u200bd', body: 'Old\u001b ticket' }, [])).toBe(pinned)
+    expect(pinned.trimEnd().endsWith(`</ticket-${found}>`)).toBe(true)
+    expect(brief(stale, [])).toBe(pinned)
+    expect(driftPrompt(stale, ['ran: ls']).trimEnd().endsWith(`</activity-${found}>`)).toBe(true)
+  }
+})
+
+test('no character a terminal draws as nothing reaches the ticket text', () => {
+  const unseen = [
+    0x00, 0x1b, 0x7f, 0x85, 0xad, 0x34f, 0x61c, 0x115f, 0x1160, 0x17b4, 0x180b, 0x180e,
+    0x200b, 0x200d, 0x202e, 0x2060, 0x2066, 0x2800, 0x3164, 0xfe00, 0xfe0f, 0xfeff, 0xffa0,
+    0xfff9, 0xe000, 0x1d173, 0xe0001, 0xe0041, 0xe007f, 0xe0100, 0xf0000,
+  ]
+
+  for (const point of unseen) {
+    const hex = point.toString(16)
+
+    expect(`${hex}:${visible(`a${String.fromCodePoint(point)}b`)}`).toBe(`${hex}:ab`)
+  }
+
+  expect(visible('a\ud800b')).toBe('ab')
+  expect(visible('one\r\ntwo\rthree\u2028four\u2029five\u000bsix\u000cseven')).toBe(
+    'one\ntwo\nthree\nfour\nfive\nsix\nseven',
+  )
+  expect(visible('tab\there, café 日本語 👍🏽')).toBe('tab\there, café 日本語 👍🏽')
 })
