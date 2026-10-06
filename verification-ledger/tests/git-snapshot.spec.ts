@@ -19,6 +19,8 @@ function success(stdout: string): ProcessResult {
 function fixture() {
   const state = {
     diff: "",
+    head: "a".repeat(40),
+    tree: "e".repeat(40),
     paths: [] as string[],
     hashes: new Map<string, string>(),
     truncateDiff: false,
@@ -27,10 +29,17 @@ function fixture() {
   };
 
   let headReads = 0;
+  const directories: Array<string | undefined> = [];
 
-  const run: ProcessRunner = async (argv) => {
+  const run: ProcessRunner = async (argv, options) => {
     if (argv.includes("--show-toplevel")) {
       return success("/fixture/project\n");
+    }
+
+    directories.push(options?.cwd);
+
+    if (argv.includes("HEAD:./")) {
+      return success(`${state.tree}\n`);
     }
 
     if (argv.includes("rev-parse")) {
@@ -46,7 +55,7 @@ function fixture() {
 
       return success(
         `${
-          state.changeHead && headReads > 1 ? "b".repeat(40) : "a".repeat(40)
+          state.changeHead && headReads > 1 ? "b".repeat(40) : state.head
         }\n`,
       );
     }
@@ -73,7 +82,7 @@ function fixture() {
     throw new Error(`Unexpected command: ${argv.join(" ")}`);
   };
 
-  return { state, run };
+  return { state, run, directories };
 }
 
 describe("Git snapshot collection", () => {
@@ -111,6 +120,64 @@ describe("Git snapshot collection", () => {
     const after = await collectGitSnapshot(run);
 
     expect(before.untrackedCount).toBe(1);
+    expect(after.fingerprint).not.toBe(before.fingerprint);
+  });
+
+  it("identifies each changed file by its content", async () => {
+    const { state, run } = fixture();
+    const a = "diff --git a/a.ts b/a.ts\n+1\n";
+
+    state.diff = `${a}diff --git a/b.ts b/b.ts\n+1\n`;
+    state.paths = ["new.ts"];
+    state.hashes.set("new.ts", "c".repeat(40));
+
+    const before = await collectGitSnapshot(run);
+
+    state.diff = `${a}diff --git a/b.ts b/b.ts\n+2\n`;
+
+    const after = await collectGitSnapshot(run);
+
+    expect(Object.keys(before.files).sort()).toEqual(["a.ts", "b.ts", "new.ts"]);
+    expect(before.tree).toBe("e".repeat(40));
+    expect(before.files["new.ts"]).toBe("c".repeat(40));
+    expect(after.files["a.ts"]).toBe(before.files["a.ts"]);
+    expect(after.files["b.ts"]).not.toBe(before.files["b.ts"]);
+  });
+
+  it("runs every Git command in the scope directory", async () => {
+    const { run, directories } = fixture();
+    const snapshot = await collectGitSnapshot(run, "/fixture/project/app");
+
+    expect(snapshot.scope).toBe("/fixture/project/app");
+    expect(new Set(directories)).toEqual(new Set(["/fixture/project/app"]));
+  });
+
+  it("scopes to the repository root when no directory is given", async () => {
+    const { run } = fixture();
+
+    expect((await collectGitSnapshot(run)).scope).toBe("/fixture/project");
+  });
+
+  it("keeps the fingerprint when HEAD moves but the scope tree does not", async () => {
+    const { state, run } = fixture();
+    const before = await collectGitSnapshot(run);
+
+    state.head = "b".repeat(40);
+
+    const after = await collectGitSnapshot(run);
+
+    expect(after.head).toBe("b".repeat(40));
+    expect(after.fingerprint).toBe(before.fingerprint);
+  });
+
+  it("changes the fingerprint when the scope tree changes", async () => {
+    const { state, run } = fixture();
+    const before = await collectGitSnapshot(run);
+
+    state.tree = "f".repeat(40);
+
+    const after = await collectGitSnapshot(run);
+
     expect(after.fingerprint).not.toBe(before.fingerprint);
   });
 
