@@ -9,7 +9,7 @@ type On = Parameters<TestBody>[1]
 // Stands in for the engine: tools that run, fail or are refused by the name
 // of the file they touch, and one the test holds open.
 function world(on: On) {
-  const seen = { release: () => {}, isHeld: false }
+  const seen = { release: () => {}, isHeld: false, beneath: '' }
 
   on('tool.call', async ($, e) => {
     const path = 'file_path' in e ? String(e.file_path) : ''
@@ -21,11 +21,12 @@ function world(on: On) {
     return { result: 'ran' }
   })
   on('turn.start', ($, e) => ({ turnId: e.turnId }))
-  // What the engine draws above the prompt when no plugin does: nothing.
+  // What is drawn above the prompt beneath this plugin: another plugin's bar
+  // when the test names one, and otherwise nothing, as the engine draws.
   on('ui.render', ($, e) => {
-    const { Box } = $.ui.resolve(e)
+    const { Box, Text } = $.ui.resolve(e)
 
-    return <Box />
+    return <Box>{seen.beneath !== '' && <Text>{seen.beneath}</Text>}</Box>
   })
   on('turn.complete', ($, e) => ({ text: e.answer }))
 
@@ -107,6 +108,28 @@ test('the bar follows a task from its first step to done', async ($, on) => {
     expect(await has('✓ DONE')).toBe(true)
     expect(await has('in 1m 12s · 5 steps')).toBe(true)
     expect(await has('▶ NOW')).toBe(false)
+    await ui.unmount()
+  }
+})
+
+test('the bar is drawn with the bar of the plugin beneath, not in its place', async ($, on) => {
+  const seen = world(on)
+
+  seen.beneath = 'Save point 1'
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ plugin: 'play-by-play', surface, ...BAND })
+    const has = async (text: string | RegExp) => (await ui.find({ type: 'Text', text })) !== undefined
+
+    await start($)
+
+    expect(await has('▶ NOW')).toBe(true)
+    expect(await has('Save point 1')).toBe(true)
+
+    await end($)
+
+    expect(await has('✓ DONE')).toBe(true)
+    expect(await has('Save point 1')).toBe(true)
     await ui.unmount()
   }
 })
