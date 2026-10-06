@@ -1,7 +1,15 @@
 import { atom, read } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
-import { fold, isInScope, isUnplaceable, isVolumeId, within } from '../core/scope'
+import {
+  fold,
+  globBase,
+  isAbsoluteGlob,
+  isInScope,
+  isUnplaceable,
+  isVolumeId,
+  within,
+} from '../core/scope'
 import { EMPTY } from '../core/ticket'
 
 // The pending and the accepted ticket and the globs edits are held to. Each
@@ -72,15 +80,37 @@ async function placed($: EngineInterface, path: string): Promise<string | undefi
   }
 }
 
-// Edits outside the globs accepted with the ticket are refused.
+// Whether an absolute glob names where a path landed. The glob's folder is
+// resolved as the path was, so a link or another name for it is the same
+// place; a folder that is not there names nothing.
+async function covers($: EngineInterface, glob: string, real: string): Promise<boolean> {
+  const { base, rest } = globBase(glob)
+  const at = await look($, base)
+
+  if (at.is !== 'there') return false
+  if (rest === '' && at.real === real) return true
+
+  const below = within(at.real, real)
+
+  return below.where === 'inside' && isInScope([rest === '' ? '**' : rest], below.path)
+}
+
+// With globs accepted, an edit runs only where one of them names the place
+// its path lands: below the project for a relative glob, anywhere for an
+// absolute one. Whatever cannot be shown to be such a place is refused, so
+// no other spelling of a file gets past.
 export function gate(on: On): void {
   on('tool.call', { tool: ['Edit', 'Write', 'NotebookEdit'] }, async ($, e, next) => {
     const { accepted, scope } = await read($, focus)
 
     if (accepted === null || scope.length === 0) return next(e)
 
-    const target = 'notebook_path' in e ? e.notebook_path : e.file_path
-    const root = await look($, await $.session.cwd())
+    const cwd = await $.session.cwd()
+    const named = 'notebook_path' in e ? e.notebook_path : e.file_path
+    // A relative path is the session directory's, whatever directory the
+    // file system call would start from.
+    const target = isAbsoluteGlob(named) ? named : `${cwd.replace(/[\\/]+$/, '')}/${named}`
+    const root = await look($, cwd)
     const real = await placed($, target)
 
     // The gate judges where a path lands, never how it is spelled, and
@@ -92,20 +122,21 @@ export function gate(on: On): void {
     }
 
     const at = within(root.real, real)
+    const relative = scope.filter(glob => !isAbsoluteGlob(glob))
 
-    // Files outside the session's directory are not the gate's to judge.
-    if (at.where === 'outside') return next(e)
+    if (at.where === 'inside' && isInScope(relative, at.path)) return next(e)
 
-    if (at.where === 'unclear') {
-      return {
-        deny: `ticket-focus: ${target} cannot be told apart from a path outside the scope accepted with the ticket. ${ASK}`,
-      }
+    for (const glob of scope.filter(isAbsoluteGlob)) {
+      if (await covers($, glob, real)) return next(e)
     }
 
-    if (isInScope(scope, at.path)) return next(e)
+    const held = `the scope accepted with the ticket (${scope.join(', ')})`
 
     return {
-      deny: `ticket-focus: ${at.path} is outside the scope accepted with the ticket (${scope.join(', ')}). ${ASK} They can widen the scope with /ticket scope.`,
+      deny:
+        at.where === 'inside'
+          ? `ticket-focus: ${at.path} is outside ${held}. ${ASK} They can widen the scope with /ticket scope.`
+          : `ticket-focus: ${target} is outside the project, and no absolute glob in ${held} names it. ${ASK} They can add its folder with /ticket scope.`,
     }
   }).catch(($, e, next) =>
     next.called ? next(e) : { deny: 'ticket-focus: its scope guard failed.' },

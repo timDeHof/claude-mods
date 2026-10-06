@@ -237,8 +237,8 @@ test('an edit outside the accepted scope is denied', async ($, on) => {
   expect(outside.deny).toContain('docs/readme.md is outside the scope')
   expect(escaped.deny).toContain('package.json is outside the scope')
   expect(written.deny).toContain('README.md is outside the scope')
-  expect(elsewhere.deny).toBeUndefined()
-  expect(seen.ran).toEqual(['Edit', 'Edit', 'Edit'])
+  expect(elsewhere.deny).toContain('is outside the project')
+  expect(seen.ran).toEqual(['Edit', 'Edit'])
 })
 
 test('changing the scope to nothing lifts the gate', async ($, on) => {
@@ -527,9 +527,9 @@ test('a path is judged by where it lands, not by how it is spelled', async ($, o
   expect((await edit('//server/share/file.md')).deny).toContain('cannot be placed')
 
   expect((await edit('/alias/project/src/client.ts')).deny).toBeUndefined()
-  // New folders outside the project are outside it: not the gate's to judge.
-  expect((await edit('/nowhere/deep/file.md')).deny).toBeUndefined()
-  expect(seen.ran).toEqual(['Edit', 'Edit'])
+  // Outside the project nothing is allowed that no glob names.
+  expect((await edit('/elsewhere/deep/file.md')).deny).toContain('is outside the project')
+  expect(seen.ran).toEqual(['Edit'])
 })
 
 test('a file not there yet is judged by the folder it will land in', async ($, on) => {
@@ -676,7 +676,7 @@ test('a spelling the file system reads another way is refused', async ($, on) =>
     $.tool.call({ tool: 'Edit', file_path, old_string: 'a', new_string: 'b' })
 
   // A backslash is a name's own character here and a separator elsewhere.
-  expect((await edit(`${CWD}/src\\..\\docs\\x.md`)).deny).toContain('cannot be')
+  expect((await edit(`${CWD}/src\\..\\docs\\x.md`)).deny).toContain('is outside the project')
   // A file reached by its id on the volume has no path to judge.
   expect((await edit('/.vol/16777234/4242')).deny).toContain('cannot be placed')
   expect(seen.ran).toEqual([])
@@ -730,4 +730,27 @@ test('a press drawn for a ticket with no mark changes nothing', () => {
   expect(rescopeDrawn(unmarked, ['**'])(held)).toBe(held)
   expect(clearDrawn(unmarked)(held)).toBe(held)
   expect(acceptDrawn('', [])({ ...held, pending: { ...kept, mark: '' } }).accepted).toBe(held.accepted)
+})
+
+test('outside the project only an absolute glob allows an edit', async ($, on) => {
+  const seen = world(on)
+  await ticket($, 'Retry uploads')
+  await ticket($, 'accept src/** /tmp/scratch/** /alias/project/docs/api/** /etc/hosts')
+
+  const edit = (file_path: string) =>
+    $.tool.call({ tool: 'Edit', file_path, old_string: 'a', new_string: 'b' })
+
+  expect((await edit('/tmp/scratch/notes.md')).deny).toBeUndefined()
+  expect((await edit('/tmp/scratch/deep/notes.md')).deny).toBeUndefined()
+  expect((await edit('/etc/hosts')).deny).toBeUndefined()
+  // The glob's folder is resolved as the path is: a link names the same place.
+  expect((await edit(`${CWD}/docs/api/index.md`)).deny).toBeUndefined()
+  expect(seen.ran.length).toBe(4)
+
+  expect((await edit('/tmp/other/notes.md')).deny).toContain('is outside the project')
+  expect((await edit('/tmp/scratch/../other/notes.md')).deny).toContain('is outside the project')
+  expect((await edit('/etc/passwd')).deny).toContain('is outside the project')
+  expect((await edit(`${CWD}/docs/readme.md`)).deny).toContain('docs/readme.md is outside the scope')
+  expect((await edit('/tmp/scratchy/notes.md')).deny).toContain('is outside the project')
+  expect(seen.ran.length).toBe(4)
 })

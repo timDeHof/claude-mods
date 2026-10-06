@@ -17,6 +17,9 @@ const USAGE = [
   '/ticket accept [globs]   accept the pending ticket, edits held to the globs',
   '/ticket scope [globs]    change the globs (none: edits are not gated)',
   '/ticket clear            drop the ticket',
+  '',
+  'A glob is relative to the project. With any glob set, an edit outside the',
+  'project needs an absolute glob that names its folder, such as /private/tmp/**.',
 ].join('\n')
 
 // The origins that are the person's own gesture: Enter at the prompt, the

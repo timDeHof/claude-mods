@@ -70,3 +70,19 @@ export function isInScope(globs: readonly string[], path: string): boolean {
     return toPattern(directory).test(path) || path.startsWith(`${directory}/`)
   })
 }
+
+// A glob that names a place by its whole path, not one below the project.
+export function isAbsoluteGlob(glob: string): boolean {
+  return glob.startsWith('/') || /^[A-Za-z]:[\\/]/.test(glob)
+}
+
+// An absolute glob as the folder it names outright and the pattern below it:
+// the folder is what the file system can resolve, the pattern what is matched.
+export function globBase(glob: string): { base: string; rest: string } {
+  const parts = (glob.startsWith('/') ? glob : glob.replace(/\\/g, '/')).split('/')
+  const first = parts.findIndex(part => /[*?]/.test(part))
+
+  return first < 0
+    ? { base: glob, rest: '' }
+    : { base: parts.slice(0, first).join('/') || '/', rest: parts.slice(first).join('/') }
+}
