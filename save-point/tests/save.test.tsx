@@ -20,6 +20,9 @@ function world(on: On, files: Record<string, string> = {}) {
     opened: [] as unknown[],
     // Symbolic links: a path under the first lands under the second.
     links: [] as (readonly [string, string])[],
+    // Links that are there and lead nowhere: they do not stat, and a
+    // listing of their folder names them.
+    dangling: [] as string[],
   }
   // Where a path lands: its spelling worked out, then its links followed.
   const at = (path: string) => {
@@ -52,6 +55,22 @@ function world(on: On, files: Record<string, string> = {}) {
         isLink: false,
         ...(e.resolve ? { realPath: real } : {}),
       },
+    }
+  })
+  on('fs.list', ($, e) => {
+    const folder = `${at(e.path)}/`
+    const names = [...Object.keys(seen.files), ...seen.dangling]
+      .filter(file => file.startsWith(folder))
+      .map(file => file.slice(folder.length).split('/')[0] ?? '')
+
+    return {
+      value: [...new Set(names)].map(name => ({
+        name,
+        kind: 'other' as const,
+        size: 0,
+        mtimeMs: 0,
+        isLink: seen.dangling.includes(`${folder}${name}`),
+      })),
     }
   })
   on('fs.read', ($, e) => {
@@ -300,6 +319,33 @@ test('a file that has become a link elsewhere is not written through', async ($,
 
   expect((await run($, 'undo')).text).toContain('Could not put back: a.txt.')
   expect(seen.files['/elsewhere/rc']).toBe('theirs')
+})
+
+test('a file that has become a link to nowhere is not written through', async ($, on) => {
+  const seen = world(on, { 'a.txt': 'one', 'b.txt': 'uno' })
+
+  await say($, 'change it')
+  await edit($, 'a.txt', 'one', 'two')
+  delete seen.files[`${CWD}/a.txt`]
+  seen.dangling.push(`${CWD}/a.txt`, `${CWD}/new.txt`)
+
+  expect((await run($, 'undo')).text).toContain('Could not put back: a.txt.')
+  expect(seen.files[`${CWD}/a.txt`]).toBeUndefined()
+
+  // Nor is a new file written through one given a save point.
+  await say($, 'again')
+  await write($, 'new.txt', 'x')
+
+  expect((await run($, 'savepoints')).text).not.toContain('new.txt')
+})
+
+test('the own folder is told apart from no other spelling of its name', async ($, on) => {
+  world(on)
+  await say($, 'poke')
+
+  expect((await write($, '.Claude/Save-Points/01/1.json', 'x')).deny).toContain(
+    'Save Point keeps its copies there',
+  )
 })
 
 test('the agent may not write into the save points own folder', async ($, on) => {

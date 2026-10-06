@@ -101,11 +101,23 @@ async function placed($: EngineInterface, path: string, cwd: string): Promise<st
   const rest: string[] = []
 
   while (names.length > 1) {
-    const real = await realOf($, names.join(separator) || separator)
+    const stat = await $.fs
+      .stat(names.join(separator) || separator, { resolve: true })
+      .catch(() => undefined)
 
-    if (real !== undefined) return [real.replace(/[\\/]$/, ''), ...rest].join(separator)
+    // There, and leading nowhere: a write would land where the link points.
+    if (stat !== undefined && stat.realPath === undefined) return undefined
+    if (stat?.realPath !== undefined) {
+      return [stat.realPath.replace(/[\\/]$/, ''), ...rest].join(separator)
+    }
 
-    rest.unshift(names.pop() ?? '')
+    const name = names.pop() ?? ''
+    const beside = await $.fs.list(names.join(separator) || separator).catch(() => [])
+
+    // Not there by its stat, yet named in its folder: a link to nowhere too.
+    if (beside.some(entry => entry.name === name)) return undefined
+
+    rest.unshift(name)
   }
 
   return undefined

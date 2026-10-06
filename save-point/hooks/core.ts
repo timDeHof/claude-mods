@@ -59,7 +59,9 @@ const isUnder = (path: string, folder: string, cwd: string): boolean =>
   path === folder || path.startsWith(`${folder}${separatorOf(cwd)}`)
 
 // Whether `path` is one of the mod's own files, which the agent may not write.
-export const isOwn = (path: string, cwd: string): boolean => isUnder(path, folderOf(cwd), cwd)
+// Letter case is not told apart: a file system that ignores it would not.
+export const isOwn = (path: string, cwd: string): boolean =>
+  isUnder(path.toLowerCase(), folderOf(cwd).toLowerCase(), cwd)
 
 // The path as the person reads it: without the project's folder when inside it.
 export function shownOf(path: string, cwd: string): string {
