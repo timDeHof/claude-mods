@@ -151,27 +151,28 @@ export function withFile(
 }
 
 // What rewinding to the start of point `id` does: for each file the points
-// from `id` on cover and have not put back, the copy the oldest of them made
-// goes back. A file that was new when first covered has no copy, and stays.
+// from `id` on cover and have not put back, the oldest copy any of them made
+// goes back. A file that was new when first covered stays in place, with the
+// oldest copy made of it since, or as it is when none was.
 export function rewindPlan(
   saves: Saves,
   id: number,
 ): { restore: SavedFile[]; kept: SavedFile[] } {
   const first = new Map<string, SavedFile>()
+  const copied = new Map<string, SavedFile>()
 
   for (const point of saves.points) {
     if (point.id < id || point.isUndone) continue
 
     for (const file of point.files) {
       if (!first.has(file.path)) first.set(file.path, file)
+      if (file.backup !== null && !copied.has(file.path)) copied.set(file.path, file)
     }
   }
 
-  const files = [...first.values()]
-
   return {
-    restore: files.filter(file => file.backup !== null),
-    kept: files.filter(file => file.backup === null),
+    restore: [...copied.values()],
+    kept: [...first.values()].filter(file => file.backup === null),
   }
 }
 
