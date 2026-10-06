@@ -5,6 +5,19 @@ const REPLY_LIMIT = 20000
 // The most flaws, and the most strengths, one review keeps.
 const POINT_LIMIT = 5
 
+// What a terminal draws as nothing or acts on: control, format, private-use,
+// unassigned and lone-surrogate characters, everything Unicode marks as
+// ignorable by default, and the blank Braille cell. Tab and newline are kept.
+const HIDDEN =
+  /(?![\n\t])[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Cn}\p{Default_Ignorable_Code_Point}\u2800]/gu
+const LINE_BREAK = /\r\n?|[\u000b\u000c\u2028\u2029]/g
+
+// The reviewer's words as the person is shown them. The reviewer read text
+// the agent quoted from files and pages, so its reply is not trusted to draw.
+function visible(text: string): string {
+  return text.replace(LINE_BREAK, '\n').replace(HIDDEN, '')
+}
+
 // Sixteen hex digits no text read before it was made can hold.
 function newMark(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(8))
@@ -44,7 +57,7 @@ function points(value: unknown): string[] | null {
 
   return value
     .filter((one): one is string => typeof one === 'string')
-    .map(one => one.trim())
+    .map(one => visible(one).trim())
     .filter(one => one !== '')
     .slice(0, POINT_LIMIT)
 }
@@ -70,11 +83,12 @@ export function critiqueOf(reply: string): Critique | null {
 
   const { summary, flaws, strengths } = read as Record<string, unknown>
   const found = { flaws: points(flaws), strengths: points(strengths) }
+  const shown = typeof summary === 'string' ? visible(summary).trim() : ''
 
-  if (typeof summary !== 'string' || summary.trim() === '') return null
+  if (shown === '') return null
   if (found.flaws === null || found.strengths === null) return null
 
-  return { summary: summary.trim(), flaws: found.flaws, strengths: found.strengths }
+  return { summary: shown, flaws: found.flaws, strengths: found.strengths }
 }
 
 const list = (title: string, items: readonly string[]): string[] =>

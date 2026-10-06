@@ -165,3 +165,17 @@ test('a critique is read out of a fenced or wrapped reply, and held to five poin
   expect(critiqueOf('{ not json }')).toBeNull()
   expect(critiqueOf('')).toBeNull()
 })
+
+test('characters a terminal acts on or hides are dropped from a critique', async () => {
+  const hostile = {
+    summary: 'It \u001b[2Jcleared\u001b]0;title\u0007 the screen.\r\nSecond line.',
+    flaws: ['A hidden​ mark and a bidi ‮flip.'],
+    strengths: ['\u001b[31mRed\u001b[0m'],
+  }
+
+  expect(critiqueOf(JSON.stringify(hostile))).toEqual({
+    summary: 'It [2Jcleared]0;title the screen.\nSecond line.',
+    flaws: ['A hidden mark and a bidi flip.'],
+    strengths: ['[31mRed[0m'],
+  })
+})
