@@ -166,7 +166,7 @@ export const register: Register = on => {
     if (path === null || isInScope(scope, path)) return next(e)
 
     return {
-      deny: `ticket-focus: ${path} is outside the scope accepted for ${label(accepted)} (${scope.join(', ')}). Do not work around this. If the ticket needs this edit, stop and ask the person to widen the scope with /ticket scope.`,
+      deny: `ticket-focus: ${path} is outside the scope accepted with the ticket (${scope.join(', ')}). Do not work around this. If the ticket needs this edit, stop and ask the person to widen the scope with /ticket scope.`,
     }
   }).catch(($, e, next) =>
     next.called ? next(e) : { deny: 'ticket-focus: its scope guard failed.' },
