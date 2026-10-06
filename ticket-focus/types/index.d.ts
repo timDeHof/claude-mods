@@ -6,6 +6,9 @@ export type Ticket = {
   // The issue body and its comments, or the text the person gave.
   body: string
   url: string | null
+  // Random, made when the ticket is read: the tags that wrap its text for the
+  // model carry it, so no ticket text can name them.
+  mark: string
 }
 
 export type Focus = {
