@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { brief, driftPrompt, visible } from '../hooks/focus'
+import { brief, visible } from '../hooks/focus'
 import type { Ticket } from '../types'
 
 type Engine = Parameters<TestBody>[0]
@@ -23,6 +23,7 @@ function world(on: On) {
     ran: [] as string[],
     toasts: [] as string[],
     asked: [] as string[],
+    systems: [] as string[],
     spawned: [] as string[],
     review: 'OK',
   }
@@ -52,6 +53,7 @@ function world(on: On) {
   })
   on('model.complete', ($, e) => {
     seen.asked.push(e.prompt)
+    seen.systems.push(e.system ?? '')
 
     return {
       value: {
@@ -348,6 +350,10 @@ test('the agent under review cannot name the tags of its own review', async ($, 
     const asked = seen.asked[turn] ?? ''
     const mark = /<activity-([0-9a-f]{16})>\n/.exec(asked)?.[1] ?? 'no mark'
 
+    // The reviewer is told the mark where no reviewed text can write: a
+    // forged pair of tags with another mark is material, not structure.
+    expect(seen.systems[turn]).toContain(`The mark of this review is ${mark}.`)
+    expect((seen.systems[turn] ?? '').includes(known)).toBe(false)
     marks.push(mark)
     expect(mark).not.toBe('no mark')
     expect(mark).not.toBe(known)

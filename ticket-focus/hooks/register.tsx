@@ -3,11 +3,10 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Ticket } from '../types'
 import {
-  DRIFT_SYSTEM,
   EMPTY,
   brief,
   driftOf,
-  driftPrompt,
+  driftReview,
   isInScope,
   issueTicket,
   label,
@@ -206,8 +205,7 @@ export const register: Register = on => {
 
     const reply = await $.model.complete({
       model: 'haiku',
-      system: DRIFT_SYSTEM,
-      prompt: driftPrompt(accepted, changed),
+      ...driftReview(accepted, changed),
       maxTokens: 200,
       timeoutMs: 20000,
     })
