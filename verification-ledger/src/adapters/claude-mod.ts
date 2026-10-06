@@ -1,8 +1,11 @@
 import { atom, read, update } from "claude-code";
 import type { EngineInterface, Register } from "claude-code";
 
+import type { CheckId } from "../core/events.ts";
 import {
+  CHECK_IDS,
   collectPackageSnapshot,
+  isCheckId,
   parseCheckIds,
   runCheck,
 } from "../core/run-check.ts";
@@ -21,6 +24,8 @@ import {
 import { buildLedgerView, formatLedger } from "../ui/verification-pane.ts";
 
 const PANE_ID = "verification-ledger";
+const STATUS_TOOL = "mcp__verification-ledger__status";
+const RUN_TOOL = "mcp__verification-ledger__run";
 
 // Held by the session, not the module, so a hot reload keeps the ledger.
 const ledger = atom(
@@ -37,6 +42,27 @@ async function current($: EngineInterface): Promise<LedgerState> {
 function record($: EngineInterface, event: LedgerEvent): Promise<unknown> {
   return update($, ledger, (state) => applyEvent(compatible(state), event));
 }
+
+// The directory a verify command typed by the person last covered, and the
+// only one the run tool may start scripts in. It is held here and not in
+// the ledger, which a command from any origin rewrites and which session
+// state exposes to other plugins. It is kept per session, so one session's
+// approval opens nothing in another that shares this module. A reload
+// clears it, and the run tool then refuses until the person runs a verify
+// command again.
+const approved = new Map<string, string>();
+
+async function approve($: EngineInterface, directory: string): Promise<void> {
+  approved.set(await $.session.id(), directory);
+}
+
+// Only the person's own message counts: Enter at the prompt, or their
+// message through Remote Control. A command started by a plugin, a peer
+// session, a schedule or the SDK does not.
+function fromPerson(e: { origin?: { kind: string } }): boolean {
+  return e.origin?.kind === "composer" || e.origin?.kind === "bridge";
+}
+
 let collecting = false;
 let running = false;
 let refreshQueued = false;
@@ -120,6 +146,112 @@ function refreshIfQueued($: EngineInterface): void {
   }
 }
 
+// Takes a snapshot of the package the session is in and reports it with
+// the ledger.
+async function snapshotReport(
+  $: EngineInterface,
+  byPerson: boolean,
+): Promise<string> {
+  if (collecting) {
+    return "Snapshot collection is already running.";
+  }
+
+  collecting = true;
+
+  try {
+    const observed = await observeSnapshot($);
+
+    if ("message" in observed) {
+      return `Snapshot collection failed: ${observed.message}`;
+    }
+
+    const { snapshot } = observed;
+
+    if (byPerson) {
+      await approve($, snapshot.scope);
+    }
+
+    return [
+      `Repository: ${snapshot.repositoryRoot}`,
+      `Scope: ${snapshot.scope}`,
+      `HEAD: ${snapshot.head}`,
+      `Fingerprint: ${snapshot.fingerprint}`,
+      "",
+      formatLedger(await current($)),
+    ].join("\n");
+  } finally {
+    collecting = false;
+    refreshIfQueued($);
+  }
+}
+
+// Reports the ledger without starting anything the person has not asked
+// for: it refreshes only the directory a verify command already covered,
+// and before any has run it takes no snapshot at all.
+async function statusReport($: EngineInterface): Promise<string> {
+  await refreshSnapshot($);
+
+  const state = await current($);
+
+  return [
+    state.scope === null
+      ? "No snapshot has been taken in this session, so nothing is verified."
+      : `Scope: ${state.scope}`,
+    "",
+    formatLedger(state),
+  ].join("\n");
+}
+
+// Runs the checks and reports each outcome with the ledger. They run in
+// the package the session is in, or only in `pinned` when one is given.
+// With `byPerson`, the directory they covered becomes the run tool's.
+async function runReport(
+  $: EngineInterface,
+  checkIds: readonly CheckId[],
+  { pinned, byPerson }: { pinned?: string; byPerson?: boolean } = {},
+): Promise<string> {
+  if (running) {
+    return "Verification checks are already running.";
+  }
+
+  running = true;
+
+  try {
+    const lines: string[] = [];
+
+    for (const checkId of checkIds) {
+      const outcome = await runCheck(checkId, {
+        run: (argv, options) => $.process.run(argv, options),
+        cwd: () => $.session.cwd(),
+        pinned,
+        exists: (path) => $.fs.exists(path),
+        read: (path) => $.fs.read(path),
+        now: () => $.clock.now(),
+        emit: async (event) => {
+          if (byPerson && event.type === "snapshot.observed") {
+            await approve($, event.scope);
+          }
+
+          await record($, event);
+        },
+      });
+
+      lines.push(
+        "error" in outcome
+          ? `${checkId}: ${outcome.error}`
+          : "skipped" in outcome
+            ? `${checkId}: ${outcome.skipped}`
+            : `${checkId}: exit ${outcome.exitCode}`,
+      );
+    }
+
+    return [...lines, "", formatLedger(await current($))].join("\n");
+  } finally {
+    running = false;
+    refreshIfQueued($);
+  }
+}
+
 export const register: Register = (on) => {
   on("session.start", async ($, e, next) => {
     await $.command.register({
@@ -142,6 +274,40 @@ export const register: Register = (on) => {
       description: "Open the styled Verification Ledger pane",
     });
 
+    await $.tool.register({
+      name: "status",
+      description:
+        "Reports whether this project's typecheck, tests, and lint have " +
+        "passed on the code exactly as it is now. Each is PASS, FAIL, " +
+        "STALE (files changed since it ran), NOT RUN, NOT CONFIGURED, " +
+        "ERROR, or UNKNOWN. Only PASS is evidence that a check holds. " +
+        "Call this before telling the user that the code typechecks, " +
+        "lints, builds, or passes its tests. Runs no check, and reports " +
+        "UNKNOWN until the user or the run tool has run one.",
+    });
+
+    await $.tool.register({
+      name: "run",
+      description:
+        "Runs this project's typecheck, test, and lint scripts, or only " +
+        "the ones named, and records each result against the current " +
+        "working tree. Returns the status of each check and the last " +
+        "output lines of any that failed. Use it when a status is not " +
+        "PASS and current evidence is needed. It runs only in the " +
+        "directory where the user has already run a verify command, and " +
+        "only when their permission settings allow this tool.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          checks: {
+            type: "array",
+            items: { type: "string", enum: ["typecheck", "tests", "lint"] },
+            description: "The checks to run. Omit to run all three.",
+          },
+        },
+      },
+    });
+
     return next(e);
   });
 
@@ -154,95 +320,100 @@ export const register: Register = (on) => {
     };
   });
 
-  on("command.run", { command: "verify-snapshot" }, async ($) => {
-    if (collecting) {
-      return {
-        text: "Snapshot collection is already running.",
-      };
-    }
-
-    collecting = true;
-
-    try {
-      const observed = await observeSnapshot($);
-
-      if ("message" in observed) {
-        return {
-          text: `Snapshot collection failed: ${observed.message}`,
-        };
-      }
-
-      const { snapshot } = observed;
-
-      return {
-        text: [
-          `Repository: ${snapshot.repositoryRoot}`,
-          `Scope: ${snapshot.scope}`,
-          `HEAD: ${snapshot.head}`,
-          `Fingerprint: ${snapshot.fingerprint}`,
-          "",
-          formatLedger(await current($)),
-        ].join("\n"),
-      };
-    } finally {
-      collecting = false;
-      refreshIfQueued($);
-    }
+  on("command.run", { command: "verify-snapshot" }, async ($, e) => {
+    return { text: await snapshotReport($, fromPerson(e)) };
   });
 
   on("command.run", { command: "verify-run" }, async ($, e) => {
-    if (running) {
-      return {
-        text: "Verification checks are already running.",
-      };
-    }
-
     let checkIds;
 
     try {
       checkIds = parseCheckIds(e.args);
     } catch (error) {
-      return {
-        text: error instanceof Error ? error.message : String(error),
-      };
+      return { text: error instanceof Error ? error.message : String(error) };
     }
 
-    running = true;
-
-    try {
-      const lines: string[] = [];
-
-      for (const checkId of checkIds) {
-        const outcome = await runCheck(checkId, {
-          run: (argv, options) => $.process.run(argv, options),
-          cwd: () => $.session.cwd(),
-          exists: (path) => $.fs.exists(path),
-          read: (path) => $.fs.read(path),
-          now: () => $.clock.now(),
-          emit: async (event) => {
-            await record($, event);
-          },
-        });
-
-        lines.push(
-          "error" in outcome
-            ? `${checkId}: ${outcome.error}`
-            : "skipped" in outcome
-              ? `${checkId}: ${outcome.skipped}`
-              : `${checkId}: exit ${outcome.exitCode}`,
-        );
-      }
-
-      return {
-        text: [...lines, "", formatLedger(await current($))].join("\n"),
-      };
-    } finally {
-      running = false;
-      refreshIfQueued($);
-    }
+    return {
+      text: await runReport($, checkIds, { byPerson: fromPerson(e) }),
+    };
   });
 
+  // The ledger, for the model. Only a PASS row is evidence that a check
+  // holds for the code as it is, so these let it look before it says.
+  //
+  // A hook that answers a tool call does so before the engine's permission
+  // check, which sits beneath it. So neither tool may do unasked what the
+  // person has not allowed: the status tool starts nothing new, and the run
+  // tool asks for the engine's decision itself.
+  //
+  // The run tool works only in the directory a verify command the person
+  // typed already covered, and uses a package.json only if one sits
+  // directly in it. The model can move the session elsewhere, and must not
+  // be able to pick where a project's scripts run by doing so.
+  on("tool.call", { tool: STATUS_TOOL }, async ($) => {
+    return { result: await statusReport($) };
+  });
+
+  on("tool.call", { tool: RUN_TOOL }, async ($, e) => {
+    const { checks } = e as { checks?: unknown };
+
+    // The input is taken exactly as given or not at all, so what the
+    // permission decision is asked about is what then runs.
+    if (
+      checks !== undefined &&
+      !(Array.isArray(checks) && checks.every(isCheckId))
+    ) {
+      return {
+        deny: `checks must be a list drawn from: ${CHECK_IDS.join(", ")}`,
+      };
+    }
+
+    const pinned = approved.get(await $.session.id());
+
+    if (pinned === undefined) {
+      return {
+        deny:
+          "The user has not run a verify command in this session, so there " +
+          "is no directory the checks may run in. Ask them to run /verify-run.",
+      };
+    }
+
+    const verdict = await $.tool.check({
+      tool: RUN_TOOL,
+      input: checks === undefined ? {} : { checks },
+    });
+
+    if (verdict.decision === "deny") {
+      return {
+        deny: `Running the checks is not permitted${
+          verdict.reason ? `: ${verdict.reason}` : "."
+        }`,
+      };
+    }
+
+    if (verdict.decision !== "allow") {
+      return {
+        deny:
+          "Running the checks needs the user's permission. They can run " +
+          `/verify-run themselves, or allow ${RUN_TOOL} in their permission ` +
+          "settings.",
+      };
+    }
+
+    return {
+      result: await runReport(
+        $,
+        checks === undefined ? CHECK_IDS : [...new Set(checks)],
+        { pinned },
+      ),
+    };
+  }).catch(() => ({
+    deny: "The run tool failed before it could check permission.",
+  }));
+
   // A tool that may have written files can make a recorded result stale.
+  // The plugin's own tools are answered by the hooks above and never reach
+  // this one.
   // The refresh is awaited so the ledger is current by the time the tool
   // answers; time spent in Git does not count against the hook's budget.
   on("tool.call", async ($, e, next) => {
