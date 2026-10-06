@@ -1,0 +1,9 @@
+{
+  "name": "play-by-play",
+  "version": "0.1.0",
+  "description": "A bar above the prompt that says in plain English what the agent is doing right now",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "Tim DeHof"
+  }
+}
