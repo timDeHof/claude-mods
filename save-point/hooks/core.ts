@@ -2,10 +2,18 @@ import type { SavePoint, SavedFile, Saves } from '../types'
 
 // How many save points are kept.
 export const LIMIT = 20
-export const EMPTY: Saves = { points: [], next: 1, open: null, pending: null, put: null }
+export const EMPTY: Saves = {
+  points: [],
+  next: 1,
+  open: null,
+  pending: null,
+  put: null,
+  missed: null,
+  owed: null,
+}
 
 const LABEL_LIMIT = 60
-// What a message that changed files without a prompt of the person's is called.
+// What a turn that changed files with no message of its own is called.
 const UNPROMPTED = 'Changes without a message'
 
 // What a terminal draws as nothing or acts on: control, format, private-use,
@@ -84,9 +92,16 @@ export function targetOf(saves: Saves): SavePoint | null {
   return saves.points.findLast(point => !point.isUndone) ?? null
 }
 
-// A message from the person: its changes start a point of their own.
+// A turn began: its changes start a point of their own.
 export function began(saves: Saves, prompt: string): Saves {
-  return { ...saves, pending: labelOf(prompt), open: null, put: null }
+  return {
+    ...saves,
+    pending: labelOf(prompt) || null,
+    open: null,
+    put: null,
+    missed: null,
+    owed: null,
+  }
 }
 
 export function isCovered(saves: Saves, path: string): boolean {
@@ -160,12 +175,30 @@ export function rewindPlan(
   }
 }
 
-export function rewound(saves: Saves, id: number, put: string): Saves {
+// The list after a rewind to point `id`. A point whose files all went back
+// is put back. One with files in `failed` stays, covering only those, so the
+// next Undo tries them again and writes nothing else a second time.
+export function rewound(
+  saves: Saves,
+  id: number,
+  put: string | null,
+  failed: readonly SavedFile[],
+): Saves {
+  const owed = new Set(failed.map(file => file.path))
+
   return {
     ...saves,
-    points: saves.points.map(point => (point.id >= id ? { ...point, isUndone: true } : point)),
+    points: saves.points.map(point => {
+      if (point.id < id || point.isUndone) return point
+
+      const files = point.files.filter(file => owed.has(file.path))
+
+      return files.length === 0 ? { ...point, isUndone: true } : { ...point, files }
+    }),
     open: null,
     put,
+    missed: failed.length === 0 ? null : filesLine(failed),
+    owed: failed.length === 0 ? null : id,
   }
 }
 

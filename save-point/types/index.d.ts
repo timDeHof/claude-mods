@@ -30,10 +30,15 @@ export type Saves = {
   next: number
   // The point the current message's changes join, once one exists.
   open: number | null
-  // The current message, kept until its first change makes a point of it.
+  // The current turn's message, kept until its first change makes a point of it.
   pending: string | null
-  // What the last Undo put back, shown until the next message.
+  // What the last Undo put back, shown until the next turn.
   put: string | null
+  // What the last Undo could not put back. Those files stay in their points.
+  missed: string | null
+  // The point that Undo was going back to, which Try again goes back to.
+  // Absent in a list kept from before it was part of one.
+  owed?: number | null
 }
 
 declare module 'claude-code' {

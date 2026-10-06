@@ -100,19 +100,25 @@ export const register: Register = on => {
     if (e.props.hasSurvey || now.status === 'idle' || !(await read($, isOn))) return next(e)
 
     const { Box, Text } = $.ui.resolve(e)
+    // The band is one slot for every plugin: another's bar is drawn under
+    // this one, not replaced by it.
+    const below = await next(e)
     const steps = `${now.step} ${now.step === 1 ? 'step' : 'steps'}`
 
     if (now.status !== 'working') {
       const isDone = now.status === 'done'
 
       return (
-        <Box gap={1}>
-          <Text bold color={isDone ? 'green' : 'red'}>
-            {isDone ? '✓ DONE' : '✗ STOPPED'}
-          </Text>
-          <Text dimColor>
-            {isDone ? 'in' : 'after'} {took(now.durationMs)} · {steps}
-          </Text>
+        <Box flexDirection="column">
+          <Box gap={1}>
+            <Text bold color={isDone ? 'green' : 'red'}>
+              {isDone ? '✓ DONE' : '✗ STOPPED'}
+            </Text>
+            <Text dimColor>
+              {isDone ? 'in' : 'after'} {took(now.durationMs)} · {steps}
+            </Text>
+          </Box>
+          {below}
         </Box>
       )
     }
@@ -136,6 +142,7 @@ export const register: Register = on => {
             {one.isOk ? '✓' : '✗'} {one.text}
           </Text>
         ))}
+        {below}
       </Box>
     )
   })
