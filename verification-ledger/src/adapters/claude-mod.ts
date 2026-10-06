@@ -46,9 +46,15 @@ function record($: EngineInterface, event: LedgerEvent): Promise<unknown> {
 // The directory a verify command typed by the person last covered, and the
 // only one the run tool may start scripts in. It is held here and not in
 // the ledger, which a command from any origin rewrites and which session
-// state exposes to other plugins. A reload clears it, and the run tool
-// then refuses until the person runs a verify command again.
-let approved: string | null = null;
+// state exposes to other plugins. It is kept per session, so one session's
+// approval opens nothing in another that shares this module. A reload
+// clears it, and the run tool then refuses until the person runs a verify
+// command again.
+const approved = new Map<string, string>();
+
+async function approve($: EngineInterface, directory: string): Promise<void> {
+  approved.set(await $.session.id(), directory);
+}
 
 // Only the person's own message counts: Enter at the prompt, or their
 // message through Remote Control. A command started by a plugin, a peer
@@ -144,7 +150,7 @@ function refreshIfQueued($: EngineInterface): void {
 // the ledger.
 async function snapshotReport(
   $: EngineInterface,
-  approve: boolean,
+  byPerson: boolean,
 ): Promise<string> {
   if (collecting) {
     return "Snapshot collection is already running.";
@@ -161,8 +167,8 @@ async function snapshotReport(
 
     const { snapshot } = observed;
 
-    if (approve) {
-      approved = snapshot.scope;
+    if (byPerson) {
+      await approve($, snapshot.scope);
     }
 
     return [
@@ -198,11 +204,11 @@ async function statusReport($: EngineInterface): Promise<string> {
 
 // Runs the checks and reports each outcome with the ledger. They run in
 // the package the session is in, or only in `pinned` when one is given.
-// With `approve`, the directory they covered becomes the run tool's.
+// With `byPerson`, the directory they covered becomes the run tool's.
 async function runReport(
   $: EngineInterface,
   checkIds: readonly CheckId[],
-  { pinned, approve }: { pinned?: string; approve?: boolean } = {},
+  { pinned, byPerson }: { pinned?: string; byPerson?: boolean } = {},
 ): Promise<string> {
   if (running) {
     return "Verification checks are already running.";
@@ -222,8 +228,8 @@ async function runReport(
         read: (path) => $.fs.read(path),
         now: () => $.clock.now(),
         emit: async (event) => {
-          if (approve && event.type === "snapshot.observed") {
-            approved = event.scope;
+          if (byPerson && event.type === "snapshot.observed") {
+            await approve($, event.scope);
           }
 
           await record($, event);
@@ -328,7 +334,7 @@ export const register: Register = (on) => {
     }
 
     return {
-      text: await runReport($, checkIds, { approve: fromPerson(e) }),
+      text: await runReport($, checkIds, { byPerson: fromPerson(e) }),
     };
   });
 
@@ -362,9 +368,9 @@ export const register: Register = (on) => {
       };
     }
 
-    const pinned = approved;
+    const pinned = approved.get(await $.session.id());
 
-    if (pinned === null) {
+    if (pinned === undefined) {
       return {
         deny:
           "The user has not run a verify command in this session, so there " +

@@ -15,6 +15,7 @@ function fakeRepository(on: Parameters<Parameters<typeof test>[1]>[1]) {
     snapshots: 0,
     gitRuns: 0,
     cwd: '/fixture/project',
+    session: 'session-one',
     packages: new Set(['/fixture/project', '/elsewhere/untrusted']),
     commands: [] as string[][],
     directories: [] as Array<string | undefined>,
@@ -30,6 +31,7 @@ function fakeRepository(on: Parameters<Parameters<typeof test>[1]>[1]) {
   })
 
   on('session.cwd', () => ({ value: world.cwd }))
+  on('session.id', () => ({ value: world.session }))
   on('clock.now', () => ({ value: 1000 }))
 
   on('fs.exists', ($, e) => ({
@@ -307,4 +309,17 @@ test('the run tool does not climb to a package above the one the person asked fo
   expect([...new Set(world.directories)]).toEqual([
     '/fixture/project/packages/app',
   ])
+})
+
+test('a directory approved in one session is not open to the run tool in another', async ($, on) => {
+  const world = fakeRepository(on)
+  await personAsks($, world)
+  world.session = 'session-two'
+
+  const ran = await $.tool.call({ tool: RUN })
+
+  expect(world.checked).toEqual([])
+  expect(world.commands).toEqual([])
+  expect(world.gitRuns).toBe(0)
+  expect(JSON.stringify(ran)).toContain('/verify-run')
 })
