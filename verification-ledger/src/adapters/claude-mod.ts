@@ -154,6 +154,23 @@ async function snapshotReport($: EngineInterface): Promise<string> {
   }
 }
 
+// Reports the ledger without starting anything the person has not asked
+// for: it refreshes only the directory a verify command already covered,
+// and before any has run it takes no snapshot at all.
+async function statusReport($: EngineInterface): Promise<string> {
+  await refreshSnapshot($);
+
+  const state = await current($);
+
+  return [
+    state.scope === null
+      ? "No snapshot has been taken in this session, so nothing is verified."
+      : `Scope: ${state.scope}`,
+    "",
+    formatLedger(state),
+  ].join("\n");
+}
+
 // Runs the checks named in `args`, or all of them, and reports each
 // outcome with the ledger.
 async function runReport($: EngineInterface, args: string): Promise<string> {
@@ -232,7 +249,8 @@ export const register: Register = (on) => {
         "STALE (files changed since it ran), NOT RUN, NOT CONFIGURED, " +
         "ERROR, or UNKNOWN. Only PASS is evidence that a check holds. " +
         "Call this before telling the user that the code typechecks, " +
-        "lints, builds, or passes its tests. Runs no check.",
+        "lints, builds, or passes its tests. Runs no check, and reports " +
+        "UNKNOWN until the user or the run tool has run one.",
     });
 
     await $.tool.register({
@@ -242,7 +260,8 @@ export const register: Register = (on) => {
         "the ones named, and records each result against the current " +
         "working tree. Returns the status of each check and the last " +
         "output lines of any that failed. Use it when a status is not " +
-        "PASS and current evidence is needed.",
+        "PASS and current evidence is needed. It runs only when the " +
+        "user's permission settings allow this tool.",
       inputSchema: {
         type: "object",
         properties: {
@@ -275,22 +294,47 @@ export const register: Register = (on) => {
     return { text: await runReport($, e.args) };
   });
 
-  // The same two reports, for the model. Only a PASS row is evidence that a
-  // check holds for the code as it is, so these let it look before it says.
+  // The ledger, for the model. Only a PASS row is evidence that a check
+  // holds for the code as it is, so these let it look before it says.
+  //
+  // A hook that answers a tool call does so before the engine's permission
+  // check, which sits beneath it. So neither tool may do unasked what the
+  // person has not allowed: the status tool starts nothing new, and the run
+  // tool asks for the engine's decision itself.
   on("tool.call", { tool: STATUS_TOOL }, async ($) => {
-    return { result: await snapshotReport($) };
+    return { result: await statusReport($) };
   });
 
   on("tool.call", { tool: RUN_TOOL }, async ($, e) => {
     const { checks } = e as { checks?: unknown };
+    const names = Array.isArray(checks) ? checks.map(String) : [];
 
-    return {
-      result: await runReport(
-        $,
-        Array.isArray(checks) ? checks.map(String).join(" ") : "",
-      ),
-    };
-  });
+    const verdict = await $.tool.check({
+      tool: RUN_TOOL,
+      input: names.length > 0 ? { checks: names } : {},
+    });
+
+    if (verdict.decision === "deny") {
+      return {
+        deny: `Running the checks is not permitted${
+          verdict.reason ? `: ${verdict.reason}` : "."
+        }`,
+      };
+    }
+
+    if (verdict.decision !== "allow") {
+      return {
+        deny:
+          "Running the checks needs the user's permission. They can run " +
+          `/verify-run themselves, or allow ${RUN_TOOL} in their permission ` +
+          "settings.",
+      };
+    }
+
+    return { result: await runReport($, names.join(" ")) };
+  }).catch(() => ({
+    deny: "The run tool failed before it could check permission.",
+  }));
 
   // A tool that may have written files can make a recorded result stale.
   // The plugin's own tools are answered by the hooks above and never reach
