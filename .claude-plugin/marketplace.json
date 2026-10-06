@@ -18,6 +18,11 @@
       "name": "ticket-focus",
       "source": "./ticket-focus",
       "description": "Keeps the agent on the ticket the person accepted"
+    },
+    {
+      "name": "save-point",
+      "source": "./save-point",
+      "description": "Copies each file before the agent first changes it, and puts the copies back on Undo"
     }
   ]
 }
