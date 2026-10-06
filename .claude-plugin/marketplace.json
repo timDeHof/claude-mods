@@ -20,6 +20,11 @@
       "description": "Keeps the agent on the ticket the person accepted"
     },
     {
+      "name": "self-critique",
+      "source": "./self-critique",
+      "description": "Reviews each reply when its turn ends: a summary, its flaws and its strengths"
+    },
+    {
       "name": "play-by-play",
       "source": "./play-by-play",
       "description": "A bar above the prompt that says in plain English what the agent is doing right now"
