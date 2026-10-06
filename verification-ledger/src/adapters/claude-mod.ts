@@ -294,11 +294,25 @@ export const register: Register = (on) => {
                 ],
               }),
 
-              Text({
-                color: row.color,
-                bold: row.status === "FAIL" || row.status === "ERROR",
-                children: [row.status],
+              Box({
+                width: 14,
+                children: [
+                  Text({
+                    color: row.color,
+                    bold: row.status === "FAIL" || row.status === "ERROR",
+                    children: [row.status],
+                  }),
+                ],
               }),
+
+              ...(row.duration
+                ? [
+                    Text({
+                      dimColor: true,
+                      children: [row.duration],
+                    }),
+                  ]
+                : []),
             ],
           }),
         ),

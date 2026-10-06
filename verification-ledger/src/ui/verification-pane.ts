@@ -38,6 +38,7 @@ export interface LedgerRow extends StatusAppearance {
   id: CheckId;
   label: string;
   status: CheckStatus;
+  duration: string | null;
 }
 
 export interface LedgerFailure {
@@ -61,6 +62,38 @@ export interface LedgerView {
   untrackedPaths: string[];
   error: string | null;
   hint: string;
+}
+
+export function formatDuration(milliseconds: number): string {
+  if (milliseconds < 1000) {
+    return `${Math.round(milliseconds)}ms`;
+  }
+
+  const seconds = milliseconds / 1000;
+
+  if (Number(seconds.toFixed(1)) < 60) {
+    return `${seconds.toFixed(1)}s`;
+  }
+
+  const total = Math.round(seconds);
+
+  return `${Math.floor(total / 60)}m ${String(total % 60).padStart(2, "0")}s`;
+}
+
+const TIMED_STATUSES: readonly CheckStatus[] = ["PASS", "FAIL", "STALE", "ERROR"];
+
+// How long the check's last run took, once it has ended.
+function durationOf(state: LedgerState, id: CheckId): string | null {
+  const record = state.checks[id];
+
+  if (
+    record?.finishedAt === undefined ||
+    !TIMED_STATUSES.includes(statusOf(state, id))
+  ) {
+    return null;
+  }
+
+  return formatDuration(Math.max(0, record.finishedAt - record.startedAt));
 }
 
 const ANSI_SEQUENCE = new RegExp(
@@ -127,7 +160,11 @@ function staleOf(state: LedgerState): LedgerStaleReason[] {
 export function formatLedger(state: LedgerState): string {
   const lines = CHECKS.map(({ id, label }) => {
     const status = statusOf(state, id);
-    return `${label.padEnd(12)} ${status}`;
+    const duration = durationOf(state, id);
+
+    return duration
+      ? `${label.padEnd(12)} ${status.padEnd(5)}  ${duration}`
+      : `${label.padEnd(12)} ${status}`;
   });
 
   for (const failure of failuresOf(state)) {
@@ -171,6 +208,7 @@ export function buildLedgerView(state: LedgerState): LedgerView {
         id,
         label,
         status,
+        duration: durationOf(state, id),
         ...STATUS_APPEARANCE[status],
       };
     }),

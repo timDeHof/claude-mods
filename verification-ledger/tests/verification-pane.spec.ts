@@ -6,7 +6,11 @@ import {
   initialState,
   type LedgerState,
 } from "../src/core/verification-state.ts";
-import { buildLedgerView, formatLedger } from "../src/ui/verification-pane.ts";
+import {
+  buildLedgerView,
+  formatDuration,
+  formatLedger,
+} from "../src/ui/verification-pane.ts";
 
 function observed(untrackedPaths: string[]) {
   return applyEvent(initialState(), {
@@ -19,7 +23,11 @@ function observed(untrackedPaths: string[]) {
   });
 }
 
-function finished(exitCode: number, outputTail: string[]): LedgerState {
+function finished(
+  exitCode: number,
+  outputTail: string[],
+  finishedAt = 2000,
+): LedgerState {
   const started = applyEvent(observed([]), {
     type: "check.started",
     checkId: "tests",
@@ -38,7 +46,7 @@ function finished(exitCode: number, outputTail: string[]): LedgerState {
     files: {},
     exitCode,
     outputTail,
-    finishedAt: 2000,
+    finishedAt,
   });
 }
 
@@ -82,7 +90,33 @@ function stale(
   });
 }
 
+describe("formatDuration", () => {
+  it.each([
+    [0, "0ms"],
+    [850, "850ms"],
+    [1000, "1.0s"],
+    [12_340, "12.3s"],
+    [59_960, "1m 00s"],
+    [125_400, "2m 05s"],
+  ])("formats %d ms as %s", (milliseconds, text) => {
+    expect(formatDuration(milliseconds)).toBe(text);
+  });
+});
+
 describe("formatLedger", () => {
+  it("shows how long a finished check took", () => {
+    expect(formatLedger(finished(0, [], 13_340))).toContain(
+      "Tests        PASS   12.3s",
+    );
+    expect(formatLedger(finished(1, [], 1850))).toContain(
+      "Tests        FAIL   850ms",
+    );
+  });
+
+  it("shows no duration for a check that has not finished", () => {
+    expect(formatLedger(observed([]))).toMatch(/^Tests        NOT RUN$/m);
+  });
+
   it("names the files that made a check stale", () => {
     const text = formatLedger(stale(["tests"], { "src/a.ts": "1" }));
 
@@ -159,6 +193,12 @@ describe("formatLedger", () => {
 });
 
 describe("buildLedgerView", () => {
+  it("exposes each row's duration to the pane", () => {
+    const rows = buildLedgerView(finished(0, [], 13_340)).rows;
+
+    expect(rows.map((row) => row.duration)).toEqual([null, "12.3s", null]);
+  });
+
   it("exposes the stale reasons to the pane", () => {
     expect(buildLedgerView(stale(["tests"], { "src/a.ts": "1" })).stale).toEqual([
       { label: "Changed since Tests ran:", lines: ["src/a.ts"] },
