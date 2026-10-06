@@ -110,3 +110,35 @@ test('an automatic snapshot stays in the directory that was asked for', async ($
   expect(world.gitDirectories.length).toBeGreaterThan(0)
   expect([...new Set(world.gitDirectories)]).toEqual(['/fixture/project'])
 })
+
+test('the ledger is written to session state, where a reload keeps it', async ($, on) => {
+  fakeRepository(on)
+
+  let written: any
+
+  on('state.set', ($, e, next) => {
+    if (e.plugin === 'verification-ledger' && e.key === 'ledger') {
+      written = e.value
+    }
+
+    return next(e)
+  })
+
+  await $.command.run({ command: 'verify-run', args: '' })
+
+  expect(written.currentFingerprint).toMatch(/^[a-f0-9]{64}$/)
+  expect(written.checks.tests.exitCode).toBe(0)
+})
+
+test('a ledger saved by an older version is discarded, not read', async ($, on) => {
+  on('state.get', () => ({
+    value: {
+      value: { currentFingerprint: 'old', snapshotError: null, checks: {} },
+      version: 3,
+    },
+  }))
+
+  const summary = await $.command.run({ command: 'verify-summary', args: '' })
+
+  expect(summary.text).toContain('Tests        UNKNOWN')
+})

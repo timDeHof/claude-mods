@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   applyEvent,
+  compatible,
   initialState,
   staleReasonOf,
   statusOf,
@@ -208,5 +209,50 @@ describe('verification state', () => {
     })
 
     expect(statusOf(state, 'lint')).toBe('NOT RUN')
+  })
+
+  it('stays plain JSON data through every event', () => {
+    let state = applyEvent(initialState(), {
+      type: 'check.unconfigured',
+      checkId: 'lint',
+      fingerprint: 'snapshot-a',
+    })
+
+    expect(JSON.parse(JSON.stringify(state))).toStrictEqual(state)
+
+    state = applyEvent(state, {
+      type: 'check.started',
+      checkId: 'lint',
+      fingerprint: 'snapshot-a',
+      tree: 'tree-a',
+      files: {},
+      startedAt: 1000,
+    })
+
+    expect(JSON.parse(JSON.stringify(state))).toStrictEqual(state)
+    expect(state.unconfigured).toStrictEqual({})
+
+    state = applyEvent(state, {
+      type: 'check.unconfigured',
+      checkId: 'lint',
+      fingerprint: 'snapshot-a',
+    })
+
+    expect(JSON.parse(JSON.stringify(state))).toStrictEqual(state)
+    expect(state.checks).toStrictEqual({})
+  })
+
+  it('keeps a stored ledger of the current shape', () => {
+    const stored = { ...initialState(), scope: '/fixture/project' }
+
+    expect(compatible(stored)).toBe(stored)
+  })
+
+  it('replaces a stored ledger of another shape with an empty one', () => {
+    const old = { currentFingerprint: 'old', snapshotError: null, checks: {} }
+
+    expect(compatible(old)).toEqual(initialState())
+    expect(compatible({ ...initialState(), version: 0 })).toEqual(initialState())
+    expect(compatible(null)).toEqual(initialState())
   })
 })

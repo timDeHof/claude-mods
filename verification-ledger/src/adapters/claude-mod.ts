@@ -1,3 +1,4 @@
+import { atom, read, update } from "claude-code";
 import type { EngineInterface, Register } from "claude-code";
 
 import {
@@ -10,12 +11,32 @@ import {
   type GitSnapshot,
   type ProcessRunner,
 } from "../core/snapshot.ts";
-import { applyEvent, initialState } from "../core/verification-state.ts";
+import type { LedgerEvent } from "../core/events.ts";
+import {
+  applyEvent,
+  compatible,
+  initialState,
+  type LedgerState,
+} from "../core/verification-state.ts";
 import { buildLedgerView, formatLedger } from "../ui/verification-pane.ts";
 
 const PANE_ID = "verification-ledger";
 
-let state = initialState();
+// Held by the session, not the module, so a hot reload keeps the ledger.
+const ledger = atom(
+  { plugin: "verification-ledger", key: "ledger" } as const,
+  initialState(),
+);
+
+// Every read and write goes through `compatible`, so a ledger that an
+// older version of the plugin left in the session is never used.
+async function current($: EngineInterface): Promise<LedgerState> {
+  return compatible(await read($, ledger));
+}
+
+function record($: EngineInterface, event: LedgerEvent): Promise<unknown> {
+  return update($, ledger, (state) => applyEvent(compatible(state), event));
+}
 let collecting = false;
 let running = false;
 let refreshQueued = false;
@@ -41,7 +62,7 @@ async function observeSnapshot(
           ).snapshot
         : await collectGitSnapshot(run, scope);
 
-    state = applyEvent(state, {
+    await record($, {
       type: "snapshot.observed",
       scope: snapshot.scope,
       fingerprint: snapshot.fingerprint,
@@ -54,14 +75,12 @@ async function observeSnapshot(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
 
-    state = applyEvent(state, {
+    await record($, {
       type: "snapshot.failed",
       message,
     });
 
     return { message };
-  } finally {
-    $.ui.invalidate("ui.render");
   }
 }
 
@@ -72,7 +91,7 @@ async function observeSnapshot(
 // /verify-run covered, never wherever the session is now, so no Git
 // command runs unasked in a repository the person has not pointed it at.
 async function refreshSnapshot($: EngineInterface): Promise<void> {
-  const { scope } = state;
+  const { scope } = await current($);
 
   if (scope === null) {
     return;
@@ -126,12 +145,12 @@ export const register: Register = (on) => {
     return next(e);
   });
 
-  on("command.run", { command: "verify-summary" }, async () => {
+  on("command.run", { command: "verify-summary" }, async ($) => {
     return {
       text:
         "Verification Ledger scaffold loaded.\n" +
         "Summary reflects the last collected snapshot.\n\n" +
-        formatLedger(state),
+        formatLedger(await current($)),
     };
   });
 
@@ -162,7 +181,7 @@ export const register: Register = (on) => {
           `HEAD: ${snapshot.head}`,
           `Fingerprint: ${snapshot.fingerprint}`,
           "",
-          formatLedger(state),
+          formatLedger(await current($)),
         ].join("\n"),
       };
     } finally {
@@ -200,9 +219,8 @@ export const register: Register = (on) => {
           exists: (path) => $.fs.exists(path),
           read: (path) => $.fs.read(path),
           now: () => $.clock.now(),
-          emit: (event) => {
-            state = applyEvent(state, event);
-            $.ui.invalidate("ui.render");
+          emit: async (event) => {
+            await record($, event);
           },
         });
 
@@ -216,7 +234,7 @@ export const register: Register = (on) => {
       }
 
       return {
-        text: [...lines, "", formatLedger(state)].join("\n"),
+        text: [...lines, "", formatLedger(await current($))].join("\n"),
       };
     } finally {
       running = false;
@@ -254,7 +272,7 @@ export const register: Register = (on) => {
     }
 
     const { Box, Text } = $.ui.resolve(e);
-    const view = buildLedgerView(state);
+    const view = buildLedgerView(await current($));
 
     return Box({
       flexDirection: "column",

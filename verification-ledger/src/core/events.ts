@@ -1,4 +1,6 @@
-export type CheckId = 'typecheck' | 'tests' | 'lint'
+import type { CheckId } from '../../types/index.d.ts'
+
+export type { CheckId }
 
 export type LedgerEvent =
   | {

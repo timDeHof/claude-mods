@@ -13,6 +13,6 @@
       "claude-code": ["./.claude-plugin/types/claude-code/index.d.ts"]
     }
   },
-  "include": ["src/**/*.ts", "tests/**/*.spec.ts", "vitest.config.ts"],
+  "include": ["src/**/*.ts", "types/index.d.ts", "tests/**/*.spec.ts", "vitest.config.ts"],
   "exclude": ["node_modules", "tests/mod"]
 }

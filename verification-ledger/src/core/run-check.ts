@@ -42,7 +42,7 @@ export interface RunCheckDependencies {
   exists: (path: string) => boolean | Promise<boolean>;
   read: (path: string) => string | Promise<string>;
   now: () => number | Promise<number>;
-  emit: (event: LedgerEvent) => void;
+  emit: (event: LedgerEvent) => void | Promise<void>;
 }
 
 export type CheckOutcome =
@@ -222,11 +222,11 @@ export async function runCheck(
     } = await collectPackageSnapshot({ run, cwd, exists }));
   } catch (error) {
     const message = messageOf(error);
-    emit({ type: "snapshot.failed", message });
+    await emit({ type: "snapshot.failed", message });
     return { checkId, error: message };
   }
 
-  emit({
+  await emit({
     type: "snapshot.observed",
     scope: before.scope,
     fingerprint: before.fingerprint,
@@ -252,7 +252,7 @@ export async function runCheck(
   }
 
   if (!(command instanceof Error) && "skipped" in command) {
-    emit({
+    await emit({
       type: "check.unconfigured",
       checkId,
       fingerprint: before.fingerprint,
@@ -261,7 +261,7 @@ export async function runCheck(
     return { checkId, skipped: command.skipped };
   }
 
-  emit({
+  await emit({
     type: "check.started",
     checkId,
     fingerprint: before.fingerprint,
@@ -287,7 +287,7 @@ export async function runCheck(
     outputTail = outputTailOf(result);
   } catch (error) {
     const message = messageOf(error);
-    emit({
+    await emit({
       type: "check.errored",
       checkId,
       message,
@@ -303,17 +303,17 @@ export async function runCheck(
   } catch (error) {
     // Without a fingerprint the result cannot be tied to a tree.
     const message = messageOf(error);
-    emit({
+    await emit({
       type: "check.errored",
       checkId,
       message,
       finishedAt: await now(),
     });
-    emit({ type: "snapshot.failed", message });
+    await emit({ type: "snapshot.failed", message });
     return { checkId, error: message };
   }
 
-  emit({
+  await emit({
     type: "check.finished",
     checkId,
     fingerprintAfter: after.fingerprint,

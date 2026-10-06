@@ -1,4 +1,5 @@
 import type { CheckId, LedgerEvent } from './events.ts'
+import type { CheckRecord, LedgerState } from '../../types/index.d.ts'
 
 export type CheckStatus =
   | 'NOT RUN'
@@ -10,36 +11,25 @@ export type CheckStatus =
   | 'NOT CONFIGURED'
   | 'UNKNOWN'
 
-export interface CheckRecord {
-  phase: 'running' | 'finished' | 'error'
-  fingerprint: string
-  tree: string
-  files: Record<string, string>
-  startedAt: number
-  finishedAt?: number
-  exitCode?: number
-  outputTail?: string[]
-  changedDuringRun?: boolean
-  pathsChangedDuringRun?: string[]
-  error?: string
-}
+export type { CheckRecord, LedgerState }
 
-export interface LedgerState {
-  // The directory the latest snapshot covered. A failed snapshot keeps it,
-  // so the next one is taken in the same place.
-  scope: string | null
-  currentFingerprint: string | null
-  untrackedPaths: string[]
-  currentTree: string | null
-  currentFiles: Record<string, string>
-  snapshotError: string | null
-  checks: Partial<Record<CheckId, CheckRecord>>
-  // The fingerprint at which a check was found to have no script.
-  unconfigured: Partial<Record<CheckId, string>>
+// Raise this whenever LedgerState or CheckRecord changes shape. The session
+// keeps the ledger across plugin reloads, so new code can be handed a
+// ledger that older code wrote.
+export const LEDGER_VERSION = 1
+
+// The stored ledger if this version wrote it, otherwise an empty one.
+export function compatible(stored: unknown): LedgerState {
+  return typeof stored === 'object' &&
+    stored !== null &&
+    (stored as LedgerState).version === LEDGER_VERSION
+    ? (stored as LedgerState)
+    : initialState()
 }
 
 export function initialState(): LedgerState {
   return {
+    version: LEDGER_VERSION,
     scope: null,
     currentFingerprint: null,
     untrackedPaths: [],
@@ -58,6 +48,17 @@ function changedPaths(
 ): string[] {
   return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(
     (path) => before[path] !== after[path],
+  )
+}
+
+// The record without `key`. The state is stored as JSON, which has no
+// undefined, so a cleared entry is left out and not set to undefined.
+function without<Value>(
+  record: Partial<Record<CheckId, Value>>,
+  key: CheckId,
+): Partial<Record<CheckId, Value>> {
+  return Object.fromEntries(
+    Object.entries(record).filter(([name]) => name !== key),
   )
 }
 
@@ -90,7 +91,7 @@ export function applyEvent(
     case 'check.unconfigured':
       return {
         ...state,
-        checks: { ...state.checks, [event.checkId]: undefined },
+        checks: without(state.checks, event.checkId),
         unconfigured: {
           ...state.unconfigured,
           [event.checkId]: event.fingerprint,
@@ -100,7 +101,7 @@ export function applyEvent(
     case 'check.started':
       return {
         ...state,
-        unconfigured: { ...state.unconfigured, [event.checkId]: undefined },
+        unconfigured: without(state.unconfigured, event.checkId),
         checks: {
           ...state.checks,
           [event.checkId]: {
