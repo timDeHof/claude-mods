@@ -21,6 +21,8 @@ import {
 import { buildLedgerView, formatLedger } from "../ui/verification-pane.ts";
 
 const PANE_ID = "verification-ledger";
+const STATUS_TOOL = "mcp__verification-ledger__status";
+const RUN_TOOL = "mcp__verification-ledger__run";
 
 // Held by the session, not the module, so a hot reload keeps the ledger.
 const ledger = atom(
@@ -120,6 +122,86 @@ function refreshIfQueued($: EngineInterface): void {
   }
 }
 
+// Takes a snapshot of the package the session is in and reports it with
+// the ledger.
+async function snapshotReport($: EngineInterface): Promise<string> {
+  if (collecting) {
+    return "Snapshot collection is already running.";
+  }
+
+  collecting = true;
+
+  try {
+    const observed = await observeSnapshot($);
+
+    if ("message" in observed) {
+      return `Snapshot collection failed: ${observed.message}`;
+    }
+
+    const { snapshot } = observed;
+
+    return [
+      `Repository: ${snapshot.repositoryRoot}`,
+      `Scope: ${snapshot.scope}`,
+      `HEAD: ${snapshot.head}`,
+      `Fingerprint: ${snapshot.fingerprint}`,
+      "",
+      formatLedger(await current($)),
+    ].join("\n");
+  } finally {
+    collecting = false;
+    refreshIfQueued($);
+  }
+}
+
+// Runs the checks named in `args`, or all of them, and reports each
+// outcome with the ledger.
+async function runReport($: EngineInterface, args: string): Promise<string> {
+  if (running) {
+    return "Verification checks are already running.";
+  }
+
+  let checkIds;
+
+  try {
+    checkIds = parseCheckIds(args);
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+
+  running = true;
+
+  try {
+    const lines: string[] = [];
+
+    for (const checkId of checkIds) {
+      const outcome = await runCheck(checkId, {
+        run: (argv, options) => $.process.run(argv, options),
+        cwd: () => $.session.cwd(),
+        exists: (path) => $.fs.exists(path),
+        read: (path) => $.fs.read(path),
+        now: () => $.clock.now(),
+        emit: async (event) => {
+          await record($, event);
+        },
+      });
+
+      lines.push(
+        "error" in outcome
+          ? `${checkId}: ${outcome.error}`
+          : "skipped" in outcome
+            ? `${checkId}: ${outcome.skipped}`
+            : `${checkId}: exit ${outcome.exitCode}`,
+      );
+    }
+
+    return [...lines, "", formatLedger(await current($))].join("\n");
+  } finally {
+    running = false;
+    refreshIfQueued($);
+  }
+}
+
 export const register: Register = (on) => {
   on("session.start", async ($, e, next) => {
     await $.command.register({
@@ -142,6 +224,37 @@ export const register: Register = (on) => {
       description: "Open the styled Verification Ledger pane",
     });
 
+    await $.tool.register({
+      name: "status",
+      description:
+        "Reports whether this project's typecheck, tests, and lint have " +
+        "passed on the code exactly as it is now. Each is PASS, FAIL, " +
+        "STALE (files changed since it ran), NOT RUN, NOT CONFIGURED, " +
+        "ERROR, or UNKNOWN. Only PASS is evidence that a check holds. " +
+        "Call this before telling the user that the code typechecks, " +
+        "lints, builds, or passes its tests. Runs no check.",
+    });
+
+    await $.tool.register({
+      name: "run",
+      description:
+        "Runs this project's typecheck, test, and lint scripts, or only " +
+        "the ones named, and records each result against the current " +
+        "working tree. Returns the status of each check and the last " +
+        "output lines of any that failed. Use it when a status is not " +
+        "PASS and current evidence is needed.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          checks: {
+            type: "array",
+            items: { type: "string", enum: ["typecheck", "tests", "lint"] },
+            description: "The checks to run. Omit to run all three.",
+          },
+        },
+      },
+    });
+
     return next(e);
   });
 
@@ -155,94 +268,33 @@ export const register: Register = (on) => {
   });
 
   on("command.run", { command: "verify-snapshot" }, async ($) => {
-    if (collecting) {
-      return {
-        text: "Snapshot collection is already running.",
-      };
-    }
-
-    collecting = true;
-
-    try {
-      const observed = await observeSnapshot($);
-
-      if ("message" in observed) {
-        return {
-          text: `Snapshot collection failed: ${observed.message}`,
-        };
-      }
-
-      const { snapshot } = observed;
-
-      return {
-        text: [
-          `Repository: ${snapshot.repositoryRoot}`,
-          `Scope: ${snapshot.scope}`,
-          `HEAD: ${snapshot.head}`,
-          `Fingerprint: ${snapshot.fingerprint}`,
-          "",
-          formatLedger(await current($)),
-        ].join("\n"),
-      };
-    } finally {
-      collecting = false;
-      refreshIfQueued($);
-    }
+    return { text: await snapshotReport($) };
   });
 
   on("command.run", { command: "verify-run" }, async ($, e) => {
-    if (running) {
-      return {
-        text: "Verification checks are already running.",
-      };
-    }
+    return { text: await runReport($, e.args) };
+  });
 
-    let checkIds;
+  // The same two reports, for the model. Only a PASS row is evidence that a
+  // check holds for the code as it is, so these let it look before it says.
+  on("tool.call", { tool: STATUS_TOOL }, async ($) => {
+    return { result: await snapshotReport($) };
+  });
 
-    try {
-      checkIds = parseCheckIds(e.args);
-    } catch (error) {
-      return {
-        text: error instanceof Error ? error.message : String(error),
-      };
-    }
+  on("tool.call", { tool: RUN_TOOL }, async ($, e) => {
+    const { checks } = e as { checks?: unknown };
 
-    running = true;
-
-    try {
-      const lines: string[] = [];
-
-      for (const checkId of checkIds) {
-        const outcome = await runCheck(checkId, {
-          run: (argv, options) => $.process.run(argv, options),
-          cwd: () => $.session.cwd(),
-          exists: (path) => $.fs.exists(path),
-          read: (path) => $.fs.read(path),
-          now: () => $.clock.now(),
-          emit: async (event) => {
-            await record($, event);
-          },
-        });
-
-        lines.push(
-          "error" in outcome
-            ? `${checkId}: ${outcome.error}`
-            : "skipped" in outcome
-              ? `${checkId}: ${outcome.skipped}`
-              : `${checkId}: exit ${outcome.exitCode}`,
-        );
-      }
-
-      return {
-        text: [...lines, "", formatLedger(await current($))].join("\n"),
-      };
-    } finally {
-      running = false;
-      refreshIfQueued($);
-    }
+    return {
+      result: await runReport(
+        $,
+        Array.isArray(checks) ? checks.map(String).join(" ") : "",
+      ),
+    };
   });
 
   // A tool that may have written files can make a recorded result stale.
+  // The plugin's own tools are answered by the hooks above and never reach
+  // this one.
   // The refresh is awaited so the ledger is current by the time the tool
   // answers; time spent in Git does not count against the hook's budget.
   on("tool.call", async ($, e, next) => {
