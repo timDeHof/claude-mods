@@ -9,20 +9,34 @@ function toPattern(glob: string): RegExp {
   return new RegExp(`^${source}$`)
 }
 
-// `path` relative to `cwd`, or null when it lies outside it.
-export function relativeTo(cwd: string, path: string): string | null {
-  const parts: string[] = []
-  const absolute = path.startsWith('/') ? path : `${cwd}/${path}`
+// A spelling no file system call can place: drive-relative, a network or
+// device path, or a name that is empty, a dot name or itself a drive.
+export function isUnplaceable(path: string): boolean {
+  const name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
 
-  for (const part of absolute.split('/')) {
-    if (part === '..') parts.pop()
-    else if (part !== '' && part !== '.') parts.push(part)
-  }
+  return (
+    /^[A-Za-z]:(?![\\/])/.test(path) ||
+    /^[\\/][\\/]/.test(path) ||
+    /^[A-Za-z]:/.test(name) ||
+    name === '' ||
+    name === '.' ||
+    name === '..'
+  )
+}
 
-  const resolved = `/${parts.join('/')}`
-  const root = cwd.replace(/\/+$/, '')
+// One directory has several spellings where the file system ignores case or
+// normalizes Unicode, so a prefix is compared with both folded.
+function fold(path: string): string {
+  return path.normalize('NFC').toLowerCase()
+}
 
-  return resolved.startsWith(`${root}/`) ? resolved.slice(root.length + 1) : null
+// `real` relative to `root`, both as the file system resolved them, or null
+// when it lies outside.
+export function within(root: string, real: string): string | null {
+  const base = root.normalize('NFC').replace(/\/+$/, '')
+  const path = real.normalize('NFC')
+
+  return fold(path).startsWith(`${fold(base)}/`) ? path.slice(base.length + 1) : null
 }
 
 // A glob matches as written; one naming a directory covers what is under it.

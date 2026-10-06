@@ -17,6 +17,12 @@ const ISSUE = {
   comments: [{ author: { login: 'reviewer' }, body: 'Cap it at 3 attempts.' }],
 }
 
+const MISSING = '/nowhere'
+const LINKS = [
+  [`${CWD}/src/link`, `${CWD}/docs`],
+  ['/alias/project', CWD],
+] as const
+
 // Stands in for the engine: a project at CWD, `gh` answering ISSUE, tools
 // that run, and a drift reviewer whose reply the test controls.
 function world(on: On) {
@@ -30,6 +36,35 @@ function world(on: On) {
   }
 
   on('session.cwd', () => ({ value: CWD }))
+  // A file system by spelling: every path stats, `LINKS` are symbolic links,
+  // and a path under MISSING leads nowhere.
+  on('fs.stat', ($, e) => {
+    const parts: string[] = []
+    const absolute = e.path.startsWith('/') ? e.path : `${CWD}/${e.path}`
+
+    for (const part of absolute.split('/')) {
+      if (part === '..') parts.pop()
+      else if (part !== '' && part !== '.') parts.push(part)
+    }
+
+    let real = `/${parts.join('/')}`
+
+    if (real.startsWith(MISSING)) throw new Error('ENOENT')
+
+    for (const [link, target] of LINKS) {
+      if (real === link || real.startsWith(`${link}/`)) real = target + real.slice(link.length)
+    }
+
+    return {
+      value: {
+        kind: 'file' as const,
+        size: 0,
+        mtimeMs: 0,
+        isLink: false,
+        ...(e.resolve === true ? { realPath: real } : {}),
+      },
+    }
+  })
   on('process.run', () => ({
     value: {
       exitCode: 0,
@@ -441,4 +476,25 @@ test('no character a terminal draws as nothing reaches the ticket text', () => {
     'one\ntwo\nthree\nfour\nfive\nsix\nseven',
   )
   expect(visible('tab\there, café 日本語 👍🏽')).toBe('tab\there, café 日本語 👍🏽')
+})
+
+test('a path is judged by where it lands, not by how it is spelled', async ($, on) => {
+  const seen = world(on)
+  await ticket($, 'Retry uploads')
+  await ticket($, 'accept src/**')
+
+  const edit = (file_path: string) =>
+    $.tool.call({ tool: 'Edit', file_path, old_string: 'a', new_string: 'b' })
+
+  // A link inside the scope that leads out of it.
+  expect((await edit(`${CWD}/src/link/readme.md`)).deny).toContain('docs/readme.md is outside')
+  // The project under another name: a link to it, and another case of it.
+  expect((await edit('/alias/project/docs/readme.md')).deny).toContain('docs/readme.md is outside')
+  expect((await edit('/FIXTURE/Project/docs/readme.md')).deny).toContain('docs/readme.md is outside')
+  // A path that cannot be placed.
+  expect((await edit('/nowhere/deep/file.md')).deny).toContain('cannot be placed')
+  expect((await edit('//server/share/file.md')).deny).toContain('cannot be placed')
+
+  expect((await edit('/alias/project/src/client.ts')).deny).toBeUndefined()
+  expect(seen.ran).toEqual(['Edit'])
 })
