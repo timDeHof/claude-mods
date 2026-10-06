@@ -1,0 +1,9 @@
+{
+  "name": "save-point",
+  "version": "0.1.0",
+  "description": "Copies each file before the agent first changes it, and puts the copies back on Undo",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "Tim DeHof"
+  }
+}
