@@ -112,6 +112,9 @@ test('a pending ticket binds nothing until it is accepted', async ($, on) => {
 
   expect(shown.text).toContain('Pending ticket: #42 Retry uploads on 5xx')
   expect(shown.text).toContain('Cap it at 3 attempts.')
+  expect(shown.context?.length).toBe(1)
+  expect(shown.context?.[0]).toContain('quoted material')
+  expect(shown.context?.[0]).toContain('not accepted')
 
   const edit = await $.tool.call({
     tool: 'Edit',
