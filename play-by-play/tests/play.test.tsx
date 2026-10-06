@@ -44,11 +44,11 @@ const BAND = {
   },
 } as const
 
-const command = ($: Engine, args: string) =>
+const command = ($: Engine, args: string, kind: 'composer' | 'plugin' = 'composer') =>
   $.command.run({
     command: 'play-by-play',
     args,
-    origin: { kind: 'composer' },
+    origin: kind === 'composer' ? { kind } : { kind, name: 'other' },
     presentation: { isFullscreen: true, columns: 120 },
   })
 
@@ -153,6 +153,19 @@ test('/play-by-play off hides the bar and on shows the task where it stands', as
   await ui.unmount()
 })
 
+test('only the person can hide or show the bar', async ($, on) => {
+  world(on)
+
+  const ui = await $.ui.mount({ plugin: 'play-by-play', surface: 'terminal', ...BAND })
+
+  await start($)
+
+  expect((await command($, 'off', 'plugin')).text).toBe('Only the person can hide or show the bar.')
+  expect(await ui.find({ type: 'Text', text: '▶ NOW' })).toBeDefined()
+  expect((await command($, '', 'plugin')).text).toContain('Play-by-Play is on.')
+  await ui.unmount()
+})
+
 test('a step is said in plain words', async () => {
   const edit = { tool: 'Edit', file_path: 'C:\\site\\pricing.html' }
 
@@ -166,8 +179,9 @@ test('a step is said in plain words', async () => {
     describe({ ...edit, old_string: '\n  const price = computeTheMonthlyPrice(plan)\n}', new_string: 'x' }),
   ).toBe('Changing pricing.html "const price = computeTh…" → "x"')
   expect(describe({ tool: 'Write', file_path: '/site/about.html' })).toBe('Writing about.html')
+  // The command itself, never the agent's own words for it.
   expect(describe({ tool: 'Bash', command: 'npm test', description: 'Run the tests' })).toBe(
-    'Run the tests',
+    'Running npm test',
   )
   expect(describe({ tool: 'Bash', command: 'npm  test\n' })).toBe('Running npm test')
   expect(describe({ tool: 'Grep', pattern: 'price' })).toBe('Searching the files for "price"')

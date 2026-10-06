@@ -11,6 +11,10 @@ const RECENT = 3
 const play = atom({ plugin: 'play-by-play', key: 'play' } as const, IDLE)
 const isOn = atom({ plugin: 'play-by-play', key: 'isOn' } as const, true)
 
+// The origins that are the person's own gesture: Enter at the prompt, the
+// Remote Control bridge, and the host's own turn under `claude -p`.
+const PERSON: ReadonlySet<string> = new Set(['composer', 'bridge', 'sdk'])
+
 const USAGE = '/play-by-play on    show the bar\n/play-by-play off   hide the bar'
 
 export const register: Register = on => {
@@ -30,6 +34,10 @@ export const register: Register = on => {
     if (wanted !== 'on' && wanted !== 'off') {
       return { text: `Play-by-Play is ${(await read($, isOn)) ? 'on' : 'off'}.\n\n${USAGE}` }
     }
+
+    // The bar is the person's view of the agent: the model, a peer session or
+    // another plugin may not take it away.
+    if (!PERSON.has(e.origin.kind)) return { text: 'Only the person can hide or show the bar.' }
 
     await update($, isOn, () => wanted === 'on')
 

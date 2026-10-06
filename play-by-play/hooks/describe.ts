@@ -74,8 +74,9 @@ export function describe(call: Call): string {
       return `Reading ${fileOf(call.file_path)}`
     case 'NotebookEdit':
       return `Changing notebook ${fileOf(call.notebook_path)}`
+    // The command itself: the agent's own words for it could say anything.
     case 'Bash':
-      return said === '' ? `Running ${plain(text(call.command))}` : said
+      return `Running ${plain(text(call.command))}`
     case 'Grep':
       return `Searching the files for ${quote(text(call.pattern))}`
     case 'Glob':
