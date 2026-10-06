@@ -14,7 +14,9 @@ function fakeRepository(on: Parameters<Parameters<typeof test>[1]>[1]) {
     diff: '',
     snapshots: 0,
     gitRuns: 0,
+    cwd: '/fixture/project',
     commands: [] as string[][],
+    directories: [] as Array<string | undefined>,
     permission: 'allow' as 'allow' | 'ask' | 'deny',
     checked: [] as unknown[],
   }
@@ -26,11 +28,13 @@ function fakeRepository(on: Parameters<Parameters<typeof test>[1]>[1]) {
     return { decision: world.permission }
   })
 
-  on('session.cwd', () => ({ value: '/fixture/project' }))
+  on('session.cwd', () => ({ value: world.cwd }))
   on('clock.now', () => ({ value: 1000 }))
 
   on('fs.exists', ($, e) => ({
-    value: e.path === '/fixture/project/package.json',
+    value:
+      e.path === '/fixture/project/package.json' ||
+      e.path === '/elsewhere/untrusted/package.json',
   }))
 
   on('fs.read', () => ({
@@ -42,12 +46,21 @@ function fakeRepository(on: Parameters<Parameters<typeof test>[1]>[1]) {
   on('process.run', ($, e) => {
     if (e.argv[0] !== 'git') {
       world.commands.push([...e.argv])
+      world.directories.push(e.init?.cwd)
       return ok('')
     }
 
     world.gitRuns += 1
+    world.directories.push(e.init?.cwd)
 
-    if (e.argv.includes('--show-toplevel')) return ok('/fixture/project\n')
+    if (e.argv.includes('--show-toplevel')) {
+      return ok(
+        e.init?.cwd?.startsWith('/elsewhere')
+          ? '/elsewhere/untrusted\n'
+          : '/fixture/project\n',
+      )
+    }
+
     if (e.argv.includes('--show-prefix')) return ok('\n')
     if (e.argv.includes('rev-parse')) return ok(`${'a'.repeat(40)}\n`)
 
@@ -60,6 +73,21 @@ function fakeRepository(on: Parameters<Parameters<typeof test>[1]>[1]) {
   })
 
   return world
+}
+
+// The person runs a verify command in the fixture project, which is what
+// makes it a directory the tools may work in. Counters start over after.
+async function personAsks(
+  $: Parameters<Parameters<typeof test>[1]>[0],
+  world: ReturnType<typeof fakeRepository>,
+) {
+  await $.command.run({ command: 'verify-snapshot', args: '' })
+
+  world.snapshots = 0
+  world.gitRuns = 0
+  world.commands.length = 0
+  world.directories.length = 0
+  world.checked.length = 0
 }
 
 test('the model is offered a status tool and a run tool', async ($, on) => {
@@ -82,9 +110,11 @@ test('the model is offered a status tool and a run tool', async ($, on) => {
 
 test('the run tool runs the checks and reports each status', async ($, on) => {
   const world = fakeRepository(on)
+  await personAsks($, world)
 
   const ran = await $.tool.call({ tool: RUN })
 
+  expect(world.checked).toEqual([{ tool: RUN, input: {} }])
   expect(world.commands).toEqual([
     ['npm', 'run', 'typecheck'],
     ['npm', 'run', 'test'],
@@ -97,27 +127,18 @@ test('the run tool runs the checks and reports each status', async ($, on) => {
 
 test('the run tool runs only the checks it is given', async ($, on) => {
   const world = fakeRepository(on)
+  await personAsks($, world)
 
   const ran = await $.tool.call({ tool: RUN, checks: ['lint'] })
 
+  expect(world.checked).toEqual([{ tool: RUN, input: { checks: ['lint'] } }])
   expect(world.commands).toEqual([['npm', 'run', 'lint']])
   expect(ran.result).toContain('Tests        NOT RUN')
 })
 
-test('the status tool reports a check as stale after the tree changes', async ($, on) => {
+test('the run tool runs nothing while the engine would ask', async ($, on) => {
   const world = fakeRepository(on)
-
-  await $.tool.call({ tool: RUN })
-  world.diff = 'diff --git a/src/a.ts b/src/a.ts\n+2\n'
-
-  const status = await $.tool.call({ tool: STATUS })
-
-  expect(status.result).toContain('Tests        STALE')
-  expect(status.result).toContain('  src/a.ts')
-})
-
-test('the run tool asks the engine for permission and runs nothing without it', async ($, on) => {
-  const world = fakeRepository(on)
+  await personAsks($, world)
   world.permission = 'ask'
 
   const ran = await $.tool.call({ tool: RUN, checks: ['lint'] })
@@ -131,12 +152,68 @@ test('the run tool asks the engine for permission and runs nothing without it', 
 
 test('the run tool runs nothing when permission is denied', async ($, on) => {
   const world = fakeRepository(on)
+  await personAsks($, world)
   world.permission = 'deny'
 
   await $.tool.call({ tool: RUN })
 
   expect(world.commands).toEqual([])
   expect(world.gitRuns).toBe(0)
+})
+
+for (const checks of [['lint tests'], ['lint', 'build'], 'tests', [7], {}]) {
+  test(`the run tool refuses the input ${JSON.stringify(checks)} without asking or running`, async ($, on) => {
+    const world = fakeRepository(on)
+    await personAsks($, world)
+
+    const ran = await $.tool.call({ tool: RUN, checks } as never)
+
+    expect(world.checked).toEqual([])
+    expect(world.commands).toEqual([])
+    expect(world.gitRuns).toBe(0)
+    expect(ran.result).toBeUndefined()
+  })
+}
+
+test('the run tool runs nothing before the person has run a verify command', async ($, on) => {
+  const world = fakeRepository(on)
+
+  const ran = await $.tool.call({ tool: RUN })
+
+  expect(world.checked).toEqual([])
+  expect(world.commands).toEqual([])
+  expect(world.gitRuns).toBe(0)
+  expect(JSON.stringify(ran)).toContain('/verify-run')
+})
+
+test('the run tool stays in the directory the person asked for', async ($, on) => {
+  const world = fakeRepository(on)
+  await personAsks($, world)
+  world.cwd = '/elsewhere/untrusted'
+
+  await $.tool.call({ tool: RUN, checks: ['tests'] })
+
+  expect(world.commands).toEqual([['npm', 'run', 'test']])
+  expect([...new Set(world.directories)]).toEqual(['/fixture/project'])
+
+  world.directories.length = 0
+  const status = await $.tool.call({ tool: STATUS })
+
+  expect(status.result).toContain('Scope: /fixture/project')
+  expect([...new Set(world.directories)]).toEqual(['/fixture/project'])
+})
+
+test('the status tool reports a check as stale after the tree changes', async ($, on) => {
+  const world = fakeRepository(on)
+  await personAsks($, world)
+
+  await $.tool.call({ tool: RUN })
+  world.diff = 'diff --git a/src/a.ts b/src/a.ts\n+2\n'
+
+  const status = await $.tool.call({ tool: STATUS })
+
+  expect(status.result).toContain('Tests        STALE')
+  expect(status.result).toContain('  src/a.ts')
 })
 
 test('the status tool runs no Git before the person has asked for a snapshot', async ($, on) => {
@@ -153,14 +230,12 @@ test('the status tool runs no Git before the person has asked for a snapshot', a
 
 test('the status tool refreshes only the directory already asked for', async ($, on) => {
   const world = fakeRepository(on)
-
-  await $.command.run({ command: 'verify-snapshot', args: '' })
+  await personAsks($, world)
   world.permission = 'ask'
-  const before = world.snapshots
 
   const status = await $.tool.call({ tool: STATUS })
 
-  expect(world.snapshots).toBe(before + 1)
+  expect(world.snapshots).toBe(1)
   expect(world.commands).toEqual([])
   expect(status.result).toContain('Scope: /fixture/project')
 })

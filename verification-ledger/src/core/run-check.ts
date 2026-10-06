@@ -15,7 +15,11 @@ export const CHECK_SCRIPTS: Record<CheckId, string> = {
   lint: "lint",
 };
 
-const CHECK_IDS = Object.keys(CHECK_SCRIPTS) as CheckId[];
+export const CHECK_IDS = Object.keys(CHECK_SCRIPTS) as CheckId[];
+
+export function isCheckId(value: unknown): value is CheckId {
+  return CHECK_IDS.some((checkId) => checkId === value);
+}
 
 // The only programs a check may start. package.json can pick among them
 // but cannot name another.

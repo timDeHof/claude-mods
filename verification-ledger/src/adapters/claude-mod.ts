@@ -1,8 +1,11 @@
 import { atom, read, update } from "claude-code";
 import type { EngineInterface, Register } from "claude-code";
 
+import type { CheckId } from "../core/events.ts";
 import {
+  CHECK_IDS,
   collectPackageSnapshot,
+  isCheckId,
   parseCheckIds,
   runCheck,
 } from "../core/run-check.ts";
@@ -171,19 +174,15 @@ async function statusReport($: EngineInterface): Promise<string> {
   ].join("\n");
 }
 
-// Runs the checks named in `args`, or all of them, and reports each
-// outcome with the ledger.
-async function runReport($: EngineInterface, args: string): Promise<string> {
+// Runs the checks and reports each outcome with the ledger. They run in
+// the package the session is in, or in `directory` when one is given.
+async function runReport(
+  $: EngineInterface,
+  checkIds: readonly CheckId[],
+  directory?: string,
+): Promise<string> {
   if (running) {
     return "Verification checks are already running.";
-  }
-
-  let checkIds;
-
-  try {
-    checkIds = parseCheckIds(args);
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
   }
 
   running = true;
@@ -194,7 +193,7 @@ async function runReport($: EngineInterface, args: string): Promise<string> {
     for (const checkId of checkIds) {
       const outcome = await runCheck(checkId, {
         run: (argv, options) => $.process.run(argv, options),
-        cwd: () => $.session.cwd(),
+        cwd: () => directory ?? $.session.cwd(),
         exists: (path) => $.fs.exists(path),
         read: (path) => $.fs.read(path),
         now: () => $.clock.now(),
@@ -260,8 +259,9 @@ export const register: Register = (on) => {
         "the ones named, and records each result against the current " +
         "working tree. Returns the status of each check and the last " +
         "output lines of any that failed. Use it when a status is not " +
-        "PASS and current evidence is needed. It runs only when the " +
-        "user's permission settings allow this tool.",
+        "PASS and current evidence is needed. It runs only in the " +
+        "directory where the user has already run a verify command, and " +
+        "only when their permission settings allow this tool.",
       inputSchema: {
         type: "object",
         properties: {
@@ -291,7 +291,15 @@ export const register: Register = (on) => {
   });
 
   on("command.run", { command: "verify-run" }, async ($, e) => {
-    return { text: await runReport($, e.args) };
+    let checkIds;
+
+    try {
+      checkIds = parseCheckIds(e.args);
+    } catch (error) {
+      return { text: error instanceof Error ? error.message : String(error) };
+    }
+
+    return { text: await runReport($, checkIds) };
   });
 
   // The ledger, for the model. Only a PASS row is evidence that a check
@@ -301,17 +309,41 @@ export const register: Register = (on) => {
   // check, which sits beneath it. So neither tool may do unasked what the
   // person has not allowed: the status tool starts nothing new, and the run
   // tool asks for the engine's decision itself.
+  //
+  // Both work only in the directory a verify command the person typed
+  // already covered. The model can move the session elsewhere, and must not
+  // be able to pick where a project's scripts run by doing so.
   on("tool.call", { tool: STATUS_TOOL }, async ($) => {
     return { result: await statusReport($) };
   });
 
   on("tool.call", { tool: RUN_TOOL }, async ($, e) => {
     const { checks } = e as { checks?: unknown };
-    const names = Array.isArray(checks) ? checks.map(String) : [];
+
+    // The input is taken exactly as given or not at all, so what the
+    // permission decision is asked about is what then runs.
+    if (
+      checks !== undefined &&
+      !(Array.isArray(checks) && checks.every(isCheckId))
+    ) {
+      return {
+        deny: `checks must be a list drawn from: ${CHECK_IDS.join(", ")}`,
+      };
+    }
+
+    const { scope } = await current($);
+
+    if (scope === null) {
+      return {
+        deny:
+          "The user has not run a verify command in this session, so there " +
+          "is no directory the checks may run in. Ask them to run /verify-run.",
+      };
+    }
 
     const verdict = await $.tool.check({
       tool: RUN_TOOL,
-      input: names.length > 0 ? { checks: names } : {},
+      input: checks === undefined ? {} : { checks },
     });
 
     if (verdict.decision === "deny") {
@@ -331,7 +363,13 @@ export const register: Register = (on) => {
       };
     }
 
-    return { result: await runReport($, names.join(" ")) };
+    return {
+      result: await runReport(
+        $,
+        checks === undefined ? CHECK_IDS : [...new Set(checks)],
+        scope,
+      ),
+    };
   }).catch(() => ({
     deny: "The run tool failed before it could check permission.",
   }));
