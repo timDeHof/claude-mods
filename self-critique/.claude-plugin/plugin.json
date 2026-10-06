@@ -1,0 +1,9 @@
+{
+  "name": "self-critique",
+  "version": "0.1.0",
+  "description": "Reviews each reply when its turn ends: a summary, its flaws and its strengths",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "Tim DeHof"
+  }
+}
