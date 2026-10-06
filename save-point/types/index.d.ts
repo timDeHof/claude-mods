@@ -1,11 +1,14 @@
 export type SavedFile = {
-  // Absolute, as the tool call's path resolved.
+  // Absolute, where the tool call's path lands: its links followed.
   path: string
   // As the person reads it: relative to the project when inside it.
   shown: string
   // Where the copy is. Null: the file was not there before, so there is
   // nothing to put back and Undo leaves it in place.
   backup: string | null
+  // SHA-256 of the copied text, kept with the list and away from the copy: a
+  // copy that no longer matches it is not put back. Null with no copy.
+  hash: string | null
 }
 
 export type SavePoint = {

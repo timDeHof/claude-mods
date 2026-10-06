@@ -18,21 +18,40 @@ function world(on: On, files: Record<string, string> = {}) {
     binary: [] as string[],
     toasts: [] as string[],
     opened: [] as unknown[],
+    // Symbolic links: a path under the first lands under the second.
+    links: [] as (readonly [string, string])[],
   }
-  const at = (path: string) => resolve(path, CWD)
+  // Where a path lands: its spelling worked out, then its links followed.
+  const at = (path: string) => {
+    let real = resolve(path, CWD)
+
+    for (const [link, target] of seen.links) {
+      if (real === link || real.startsWith(`${link}/`)) real = target + real.slice(link.length)
+    }
+
+    return real
+  }
 
   mock.store(on)
   on('session.cwd', () => ({ value: CWD }))
   on('fs.exists', ($, e) => ({ value: at(e.path) in seen.files }))
   on('fs.stat', ($, e) => {
-    const text = seen.files[at(e.path)]
+    const real = at(e.path)
+    const text = seen.files[real]
+    const isDir = Object.keys(seen.files).some(file => file.startsWith(`${real}/`)) || real === CWD
 
-    if (text === undefined) throw new Error('ENOENT')
+    if (text === undefined && !isDir) throw new Error('ENOENT')
 
-    const extra = seen.binary.includes(at(e.path)) ? 7 : 0
+    const extra = seen.binary.includes(real) ? 7 : 0
 
     return {
-      value: { kind: 'file' as const, size: size(text) + extra, mtimeMs: 0, isLink: false },
+      value: {
+        kind: text === undefined ? ('dir' as const) : ('file' as const),
+        size: text === undefined ? 0 : size(text) + extra,
+        mtimeMs: 0,
+        isLink: false,
+        ...(e.resolve ? { realPath: real } : {}),
+      },
     }
   })
   on('fs.read', ($, e) => {
@@ -249,12 +268,75 @@ test('a file that is not text is changed without a copy, and a toast says so', a
   expect((await run($, 'savepoints')).text).toContain('No save points yet.')
 })
 
-test('the save points own folder is never copied', async ($, on) => {
-  world(on)
-  await say($, 'poke')
-  await write($, '.claude/save-points/01/1.json', 'x')
+test('a change that was refused leaves no copy of the file behind', async ($, on) => {
+  const seen = world(on, { 'refused.env': 'KEY=secret' })
 
-  expect((await run($, 'savepoints')).text).toContain('No save points yet.')
+  await say($, 'try it')
+  await edit($, 'refused.env', 'secret', 'changed')
+
+  const copies = Object.entries(seen.files).filter(([name]) => name.includes('save-points'))
+
+  expect(copies.some(([, text]) => text.includes('secret'))).toBe(false)
+})
+
+test('a copy changed since it was made is not put back', async ($, on) => {
+  const seen = world(on, { 'a.txt': 'one' })
+
+  await say($, 'change it')
+  await edit($, 'a.txt', 'one', 'two')
+  seen.files[backupOf(CWD, 1, 1)] = JSON.stringify({ path: `${CWD}/a.txt`, text: 'planted' })
+
+  expect((await run($, 'undo')).text).toBe('No file needed putting back.\nCould not put back: a.txt.')
+  expect(seen.files[`${CWD}/a.txt`]).toBe('two')
+})
+
+test('a file that has become a link elsewhere is not written through', async ($, on) => {
+  const seen = world(on, { 'a.txt': 'one' })
+
+  seen.files['/elsewhere/rc'] = 'theirs'
+  await say($, 'change it')
+  await edit($, 'a.txt', 'one', 'two')
+  seen.links.push([`${CWD}/a.txt`, '/elsewhere/rc'])
+
+  expect((await run($, 'undo')).text).toContain('Could not put back: a.txt.')
+  expect(seen.files['/elsewhere/rc']).toBe('theirs')
+})
+
+test('the agent may not write into the save points own folder', async ($, on) => {
+  const seen = world(on, { 'a.txt': 'one' })
+
+  seen.links.push([`${CWD}/alias`, `${CWD}/.claude/save-points`])
+  await say($, 'poke')
+  await edit($, 'a.txt', 'one', 'two')
+
+  const direct = await write($, '.claude/save-points/01/1.json', 'x')
+  const linked = await write($, 'alias/01/1.json', 'x')
+
+  expect(direct.deny).toContain('Save Point keeps its copies there')
+  expect(linked.deny).toContain('Save Point keeps its copies there')
+  expect(seen.files[`${CWD}/.claude/save-points/01/1.json`]).not.toBe('x')
+  expect((await run($, 'savepoints')).text).toBe('Save point 1: poke\n  a.txt')
+})
+
+test('a file is covered where its path lands, and only inside the project', async ($, on) => {
+  const seen = world(on, { 'docs/a.txt': 'one' })
+
+  seen.files['/elsewhere/rc'] = 'old'
+  seen.links.push([`${CWD}/link`, `${CWD}/docs`], [`${CWD}/out`, '/elsewhere'])
+  await say($, 'through links')
+  await edit($, 'link/a.txt', 'one', 'two')
+  await edit($, 'docs/a.txt', 'two', 'three')
+  await write($, 'out/rc', 'new')
+  await write($, '/elsewhere/rc', 'newer')
+
+  // One file under its real name, copied once. The file outside has no copy.
+  expect((await run($, 'savepoints')).text).toBe('Save point 1: through links\n  docs/a.txt')
+  expect(Object.values(seen.files).some(text => text.includes('"text":"old"'))).toBe(false)
+
+  await run($, 'undo')
+
+  expect(seen.files[`${CWD}/docs/a.txt`]).toBe('one')
+  expect(seen.files['/elsewhere/rc']).toBe('newer')
 })
 
 test('/savepoints hide and show the bar, and only the person can undo', async ($, on) => {

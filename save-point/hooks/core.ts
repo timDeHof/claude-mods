@@ -26,8 +26,15 @@ export function labelOf(prompt: string): string {
 
 const separatorOf = (cwd: string): string => (cwd.includes('\\') ? '\\' : '/')
 
+// Spellings no folder can be worked out for: `~`, a drive-relative `D:x`, and
+// a `//` or `\\` network or device path.
+export function isPlaceable(path: string): boolean {
+  return !/^~|^[A-Za-z]:(?![\\/])|^[\\/][\\/]/.test(path)
+}
+
 // `path` as an absolute path with `.` and `..` worked out, relative ones
-// read from `cwd`. By spelling alone: a link keeps its own name.
+// read from `cwd`. By spelling alone, as the tools work a path out before
+// the file system follows its links.
 export function resolve(path: string, cwd: string): string {
   const isAbsolute = /^([A-Za-z]:)?[\\/]/.test(path)
   const whole = isAbsolute ? path : `${cwd}/${path}`
@@ -48,10 +55,10 @@ export function resolve(path: string, cwd: string): string {
 export const folderOf = (cwd: string): string => resolve('.claude/save-points', cwd)
 export const ignoreOf = (cwd: string): string => resolve('.claude/save-points/.gitignore', cwd)
 
-const isUnder = (path: string, folder: string, cwd: string): boolean =>
+export const isUnder = (path: string, folder: string, cwd: string): boolean =>
   path === folder || path.startsWith(`${folder}${separatorOf(cwd)}`)
 
-// Whether `path` is one of the mod's own files, which are never copied.
+// Whether `path` is one of the mod's own files, which the agent may not write.
 export const isOwn = (path: string, cwd: string): boolean => isUnder(path, folderOf(cwd), cwd)
 
 // The path as the person reads it: without the project's folder when inside it.
@@ -86,15 +93,16 @@ export function isCovered(saves: Saves, path: string): boolean {
   return open?.files.some(file => file.path === path) ?? false
 }
 
-// `path` joins the open point, a new one when none is open. `isNew`: the file
-// is not there yet, so it gets no copy. `dropped` are the points that fell
-// off the far end of the list.
+// `path` joins the open point, a new one when none is open. `hash` is its
+// copied text's, null when the file was not there and so gets no copy.
+// `dropped` are the points that fell off the far end of the list.
 export function withFile(
   saves: Saves,
   cwd: string,
   path: string,
-  isNew: boolean,
+  hash: string | null,
 ): { saves: Saves; file: SavedFile; dropped: SavePoint[] } {
+  const isNew = hash === null
   const open: SavePoint = saves.points.find(point => point.id === saves.open) ?? {
     id: saves.next,
     label: saves.pending ?? UNPROMPTED,
@@ -107,6 +115,7 @@ export function withFile(
     path,
     shown: shownOf(path, cwd),
     backup: isNew ? null : backupOf(cwd, open.id, copies),
+    hash,
   }
   const point = { ...open, copies, files: [...open.files, file] }
   const points = [...saves.points.filter(one => one.id !== open.id), point]
@@ -121,27 +130,6 @@ export function withFile(
     },
     file,
     dropped: points.slice(0, cut),
-  }
-}
-
-// Takes `path` back out of a point: the change it was copied for did not
-// happen. A point left covering nothing is not kept, and its id is free again.
-export function withoutFile(saves: Saves, id: number, path: string): Saves {
-  const point = saves.points.find(one => one.id === id)
-
-  if (point === undefined) return saves
-
-  const files = point.files.filter(file => file.path !== path)
-
-  if (files.length > 0) {
-    return { ...saves, points: saves.points.map(one => (one.id === id ? { ...one, files } : one)) }
-  }
-
-  return {
-    ...saves,
-    points: saves.points.filter(one => one.id !== id),
-    open: saves.open === id ? null : saves.open,
-    next: saves.next === id + 1 ? id : saves.next,
   }
 }
 
@@ -241,7 +229,8 @@ export function isSaves(value: unknown): value is Saves {
           file =>
             typeof file?.path === 'string' &&
             typeof file.shown === 'string' &&
-            (file.backup === null || typeof file.backup === 'string'),
+            (file.backup === null || typeof file.backup === 'string') &&
+            (file.hash === null || typeof file.hash === 'string'),
         ),
     )
   )

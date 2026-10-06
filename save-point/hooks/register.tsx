@@ -10,7 +10,9 @@ import {
   ignoreOf,
   isCovered,
   isOwn,
+  isPlaceable,
   isSaves,
+  isUnder,
   packed,
   resolve,
   rewindPlan,
@@ -20,7 +22,6 @@ import {
   titleOf,
   unpacked,
   withFile,
-  withoutFile,
 } from './core'
 
 const PANE = { id: 'save-point', title: 'History' } as const
@@ -80,44 +81,97 @@ async function textOf($: EngineInterface, path: string, size: number): Promise<s
   }
 }
 
-// Copies `path` as it stands, before its first change under the open save
-// point. Resolves the point's id when the file joined it, else null.
-async function keep($: EngineInterface, cwd: string, path: string): Promise<number | null> {
-  const now = await read($, saves)
+async function hashOf(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
 
-  if (isCovered(now, path)) return null
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('')
+}
 
-  const stat = await $.fs.stat(path).catch(() => undefined)
+const realOf = async ($: EngineInterface, path: string): Promise<string | undefined> =>
+  (await $.fs.stat(path, { resolve: true }).catch(() => undefined))?.realPath
 
-  if (stat !== undefined && stat.kind !== 'file') return null
+// Where `path` lands once its links are followed, or undefined when that
+// cannot be told. A file not there yet lands under the nearest of its
+// folders that is.
+async function placed($: EngineInterface, path: string, cwd: string): Promise<string | undefined> {
+  if (!isPlaceable(path)) return undefined
 
-  const text = stat === undefined ? null : await textOf($, path, stat.size)
+  const whole = resolve(path, cwd)
+  const separator = cwd.includes('\\') ? '\\' : '/'
+  const names = whole.split(separator)
+  const rest: string[] = []
 
-  if (stat !== undefined && text === null) {
-    $.ui.toast(
-      `Save Point could not copy ${shownOf(path, cwd)}: it is too large or not text. Undo will not put it back.`,
-    )
+  while (names.length > 1) {
+    const real = await realOf($, names.join(separator) || separator)
 
-    return null
+    if (real !== undefined) return [real.replace(/[\\/]$/, ''), ...rest].join(separator)
+
+    rest.unshift(names.pop() ?? '')
   }
 
-  const added = withFile(now, cwd, path, text === null)
+  return undefined
+}
+
+// A file as it stands before a change: its text, null when it is not there
+// yet, or `uncopyable` when no copy could put it back.
+type Before = { text: string | null } | 'uncopyable'
+
+async function before($: EngineInterface, path: string): Promise<Before | null> {
+  const stat = await $.fs.stat(path).catch(() => undefined)
+
+  if (stat === undefined) return { text: null }
+  if (stat.kind !== 'file') return null
+
+  const text = await textOf($, path, stat.size)
+
+  return text === null ? 'uncopyable' : { text }
+}
+
+// Keeps the copy of `path` under the open save point, once the change it was
+// read for has happened: nothing of a file is written for a change that was
+// refused.
+async function keep($: EngineInterface, root: string, path: string, was: Before): Promise<void> {
+  const now = await read($, saves)
+
+  if (isCovered(now, path)) return
+
+  if (was === 'uncopyable') {
+    $.ui.toast(
+      `Save Point could not copy ${shownOf(path, root)}: it is too large or not text. Undo will not put it back.`,
+    )
+
+    return
+  }
+
+  const added = withFile(now, root, path, was.text === null ? null : await hashOf(was.text))
 
   // A point no longer kept gives up its copies before its folder is reused.
   for (const file of added.dropped.flatMap(point => point.files)) {
     if (file.backup !== null) await $.fs.write(file.backup, '').catch(() => undefined)
   }
 
-  if (text !== null && added.file.backup !== null) {
-    if (!(await $.fs.exists(ignoreOf(cwd)))) await $.fs.write(ignoreOf(cwd), '*\n')
+  if (was.text !== null && added.file.backup !== null) {
+    if (!(await $.fs.exists(ignoreOf(root)))) await $.fs.write(ignoreOf(root), '*\n')
 
-    await $.fs.write(added.file.backup, packed(added.file, text))
+    await $.fs.write(added.file.backup, packed(added.file, was.text))
   }
 
   await update($, saves, () => added.saves)
-  await persist($, cwd)
+  await persist($, await $.session.cwd())
+}
 
-  return added.saves.open
+// The copy's text when it is the one that was made and its file still lands
+// where it did: the copy sits in the project, where anything may rewrite it,
+// and a link put in the file's place would send the write elsewhere.
+async function trusted($: EngineInterface, file: SavedFile): Promise<string | null> {
+  if (file.backup === null || file.hash === null) return null
+
+  const text = unpacked(await $.fs.read(file.backup))
+  const cwd = await $.session.cwd()
+
+  if (text === null || (await hashOf(text)) !== file.hash) return null
+
+  return (await placed($, file.path, cwd)) === file.path ? text : null
 }
 
 // Puts back every file changed since save point `id` started, and says what
@@ -133,9 +187,9 @@ function rewind($: EngineInterface, id: number): Promise<string> {
 
     for (const file of restore) {
       try {
-        const text = file.backup === null ? null : unpacked(await $.fs.read(file.backup))
+        const text = await trusted($, file)
 
-        if (text === null) throw new Error('no copy')
+        if (text === null) throw new Error('no copy to trust')
 
         await $.fs.write(file.path, text)
         done.push(file)
@@ -201,19 +255,29 @@ export const register: Register = on => {
 
   on('tool.call', { tool: ['Edit', 'Write', 'NotebookEdit'] }, async ($, e, next) => {
     const cwd = await $.session.cwd()
-    const path = resolve(String('notebook_path' in e ? e.notebook_path : e.file_path), cwd)
+    const root = await realOf($, cwd)
+    const path = await placed($, String('notebook_path' in e ? e.notebook_path : e.file_path), cwd)
 
-    if (isOwn(path, cwd)) return next(e)
+    // A file whose place cannot be told, or outside the project, is not
+    // covered: no copy of it is brought into the project.
+    if (root === undefined || path === undefined || !isUnder(path, root, cwd)) return next(e)
 
-    // A copy that cannot be made never holds the edit up.
-    const id = await inTurn(() => keep($, cwd, path)).catch(() => null)
+    if (isOwn(path, root)) {
+      return { deny: `Save Point keeps its copies there: ${shownOf(path, root)} is not yours to write.` }
+    }
+
+    // Read now, while the file is as it was. Kept only once the change has
+    // happened, so a change the person refuses leaves nothing behind. A copy
+    // that cannot be made never holds the edit up.
+    const was = isCovered(await read($, saves), path)
+      ? null
+      : await before($, path).catch(() => null)
     const ran = await next(e)
 
-    if (id !== null && (ran.deny !== undefined || ran.isError === true)) {
-      await inTurn(async () => {
-        await update($, saves, now => withoutFile(now, id, path))
-        await persist($, cwd)
-      })
+    if (was !== null && ran.deny === undefined && ran.isError !== true) {
+      await inTurn(() => keep($, root, path, was)).catch(() =>
+        $.ui.toast(`Save Point could not copy ${shownOf(path, root)}. Undo will not put it back.`),
+      )
     }
 
     return ran
