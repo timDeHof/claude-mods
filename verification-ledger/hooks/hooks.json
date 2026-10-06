@@ -1,0 +1,4 @@
+{
+  "description": "Verification Ledger hooks module",
+  "modules": ["../src/adapters/claude-mod.ts"]
+}

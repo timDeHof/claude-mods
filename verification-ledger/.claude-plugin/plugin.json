@@ -1,0 +1,8 @@
+{
+  "name": "verification-ledger",
+  "version": "0.1.0",
+  "description": "Tracks verification evidence against working-tree snapshots",
+  "author": {
+    "name": "Tim DeHof"
+  }
+}

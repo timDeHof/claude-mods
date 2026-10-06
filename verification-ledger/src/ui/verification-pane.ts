@@ -1,0 +1,91 @@
+import type { Color } from "claude-code";
+import type { CheckId } from "../core/events.ts";
+import {
+  statusOf,
+  type CheckStatus,
+  type LedgerState,
+} from "../core/verification-state.ts";
+
+interface CheckDefinition {
+  id: CheckId;
+  label: string;
+}
+
+const CHECKS: readonly CheckDefinition[] = [
+  { id: "typecheck", label: "Typecheck" },
+  { id: "tests", label: "Tests" },
+  { id: "lint", label: "Lint" },
+];
+
+export interface StatusAppearance {
+  color: Color;
+  marker: string;
+}
+
+const STATUS_APPEARANCE: Record<CheckStatus, StatusAppearance> = {
+  PASS: { color: "green", marker: "+" },
+  FAIL: { color: "red", marker: "!" },
+  STALE: { color: "yellow", marker: "~" },
+  RUNNING: { color: "cyan", marker: ">" },
+  ERROR: { color: "red", marker: "!" },
+  UNKNOWN: { color: "gray", marker: "?" },
+  "NOT RUN": { color: "gray", marker: "-" },
+};
+
+export interface LedgerRow extends StatusAppearance {
+  id: CheckId;
+  label: string;
+  status: CheckStatus;
+}
+
+export interface LedgerView {
+  title: string;
+  snapshotLabel: string;
+  rows: LedgerRow[];
+  error: string | null;
+  hint: string;
+}
+/**
+ * Plain-text output for /verify-summary command. This is a simple text representation of the verification ledger state, suitable for display in a console or log.
+ * @param state
+ * @returns
+ */
+export function formatLedger(state: LedgerState): string {
+  const lines = CHECKS.map(({ id, label }) => {
+    const status = statusOf(state, id);
+    return `${label.padEnd(12)} ${status}`;
+  });
+
+  if (state.snapshotError) {
+    lines.push(`Snapshot error: ${state.snapshotError}`);
+  }
+
+  return lines.join("\n");
+}
+/**
+ * Presentation data for the pane renderer. This function transforms the internal ledger state into a structured view that can be rendered in a styled pane, including titles, labels, rows with status indicators, and hints for user interaction.
+ *
+ * Claude UI calls remain in src/adapters/claude-mod.ts, but this function is responsible for preparing the data for those calls.
+ * @param state
+ * @returns
+ */
+export function buildLedgerView(state: LedgerState) {
+  return {
+    title: "Verification Ledger",
+    snapshotLabel: state.currentFingerprint
+      ? `Snapshot: ${state.currentFingerprint.slice(0, 12)}`
+      : "Snapshot: not collected",
+    rows: CHECKS.map(({ id, label }): LedgerRow => {
+      const status = statusOf(state, id);
+
+      return {
+        id,
+        label,
+        status,
+        ...STATUS_APPEARANCE[status],
+      };
+    }),
+    error: state.snapshotError,
+    hint: "/verify-snapshot to refresh • /verify-summary for text",
+  };
+}

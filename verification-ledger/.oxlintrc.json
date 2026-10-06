@@ -1,0 +1,18 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "oxc", "unicorn"],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "eslint/no-unused-vars": "error",
+    "eslint/no-debugger": "error",
+    "eslint/eqeqeq": ["error", "always"]
+  },
+  "ignorePatterns": [
+    "node_modules/**",
+    ".claude-plugin/types/**",
+    "coverage/**",
+    "dist/**"
+  ]
+}
