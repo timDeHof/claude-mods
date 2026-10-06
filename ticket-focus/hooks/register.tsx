@@ -25,6 +25,10 @@ const USAGE = [
   '/ticket clear            drop the ticket',
 ].join('\n')
 
+// The origins that are the person's own gesture: Enter at the prompt, the
+// Remote Control bridge, and the host's own turn under `claude -p`.
+const PERSON: ReadonlySet<string> = new Set(['composer', 'bridge', 'sdk'])
+
 const focus = atom({ plugin: 'ticket-focus', key: 'focus' } as const, EMPTY)
 
 function gateLine(scope: readonly string[]): string {
@@ -76,6 +80,12 @@ export const register: Register = on => {
       ].filter(Boolean)
 
       return { text: [...(lines.length === 0 ? ['No ticket.'] : lines), '', USAGE].join('\n') }
+    }
+
+    // The model, a peer session or another plugin may read the ticket, never
+    // change what the agent is held to.
+    if (!PERSON.has(e.origin.kind)) {
+      return { text: 'Only the person can set, accept, change or clear the ticket.' }
     }
 
     if (action.kind === 'clear') {
