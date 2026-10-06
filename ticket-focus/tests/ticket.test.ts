@@ -718,3 +718,16 @@ test('a press acts on the ticket it was drawn for, or on nothing', () => {
   })
   expect(discardDrawn(drawn)(pending)).toEqual({ pending: null, accepted: null, scope: [] })
 })
+
+test('a press drawn for a ticket with no mark changes nothing', () => {
+  const kept = textTicket('Retry uploads')
+  const unmarked = undefined as unknown as string
+  // A ticket kept from before tickets had marks, and nothing pending.
+  const held = { pending: null, accepted: { ...kept, mark: unmarked }, scope: ['src/**'] }
+
+  expect(acceptDrawn(unmarked, [])(held)).toBe(held)
+  expect(discardDrawn(unmarked)(held)).toBe(held)
+  expect(rescopeDrawn(unmarked, ['**'])(held)).toBe(held)
+  expect(clearDrawn(unmarked)(held)).toBe(held)
+  expect(acceptDrawn('', [])({ ...held, pending: { ...kept, mark: '' } }).accepted).toBe(held.accepted)
+})

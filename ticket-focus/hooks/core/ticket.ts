@@ -67,20 +67,26 @@ export function globsOf(text: string): string[] {
 // widens a ticket other than the one they read.
 type Change = (held: Focus) => Focus
 
+// A ticket with no mark, kept from before tickets had one, is no ticket a
+// drawing can name: its controls do nothing, and `/ticket` still acts on it.
+function isDrawn(ticket: Ticket | null, mark: string): ticket is Ticket {
+  return ticket !== null && typeof mark === 'string' && mark !== '' && ticket.mark === mark
+}
+
 export function acceptDrawn(mark: string, globs: string[]): Change {
   return held =>
-    held.pending?.mark === mark ? { pending: null, accepted: held.pending, scope: globs } : held
+    isDrawn(held.pending, mark) ? { pending: null, accepted: held.pending, scope: globs } : held
 }
 
 export function discardDrawn(mark: string): Change {
-  return held => (held.pending?.mark === mark ? { ...held, pending: null } : held)
+  return held => (isDrawn(held.pending, mark) ? { ...held, pending: null } : held)
 }
 
 export function rescopeDrawn(mark: string, globs: string[]): Change {
-  return held => (held.accepted?.mark === mark ? { ...held, scope: globs } : held)
+  return held => (isDrawn(held.accepted, mark) ? { ...held, scope: globs } : held)
 }
 
 export function clearDrawn(mark: string): Change {
   return held =>
-    held.accepted?.mark === mark ? { pending: held.pending, accepted: null, scope: [] } : held
+    isDrawn(held.accepted, mark) ? { pending: held.pending, accepted: null, scope: [] } : held
 }
