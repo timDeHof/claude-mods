@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
 import { brief } from '../hooks/core/prompts'
-import { within } from '../hooks/core/scope'
+import { globBase, resolveTarget, within } from '../hooks/core/scope'
 import { visible } from '../hooks/core/text'
 import { acceptDrawn, clearDrawn, discardDrawn, rescopeDrawn, textTicket } from '../hooks/core/ticket'
 import type { Ticket } from '../types'
@@ -753,4 +753,30 @@ test('outside the project only an absolute glob allows an edit', async ($, on) =
   expect((await edit(`${CWD}/docs/readme.md`)).deny).toContain('docs/readme.md is outside the scope')
   expect((await edit('/tmp/scratchy/notes.md')).deny).toContain('is outside the project')
   expect(seen.ran.length).toBe(4)
+})
+
+test('a path is made whole the way its file system would read it', () => {
+  // Under a drive, a path rooted with either slash is that drive's root, not
+  // a name below the session directory.
+  expect(resolveTarget('C:\\proj', '\\src\\x.ts')).toBe('C:\\src\\x.ts')
+  expect(resolveTarget('C:\\proj', '/src/x.ts')).toBe('C:/src/x.ts')
+  expect(resolveTarget('C:\\proj', 'src\\x.ts')).toBe('C:\\proj/src\\x.ts')
+  expect(resolveTarget('C:\\proj', 'D:\\other\\x.ts')).toBe('D:\\other\\x.ts')
+  // A network path and a drive-relative one are judged as written: no place.
+  expect(resolveTarget('C:\\proj', '\\\\server\\share\\x.ts')).toBe(null)
+  expect(resolveTarget('C:\\proj', '//server/share/x.ts')).toBe(null)
+  expect(resolveTarget('C:\\proj', 'D:x.ts')).toBe(null)
+  expect(resolveTarget('/proj', '//server/share/x.ts')).toBe(null)
+
+  expect(resolveTarget('/proj/', 'src/x.ts')).toBe('/proj/src/x.ts')
+  expect(resolveTarget('/proj', '/etc/hosts')).toBe('/etc/hosts')
+})
+
+test('a glob on a drive names the drive root, never the folder open on it', () => {
+  expect(globBase('C:\\**')).toEqual({ base: 'C:/', rest: '**' })
+  expect(globBase('C:/**')).toEqual({ base: 'C:/', rest: '**' })
+  expect(globBase('C:\\Users\\me\\*.md')).toEqual({ base: 'C:/Users/me', rest: '*.md' })
+  expect(globBase('C:\\')).toEqual({ base: 'C:/', rest: '' })
+  expect(globBase('/**')).toEqual({ base: '/', rest: '**' })
+  expect(globBase('/tmp/scratch/**')).toEqual({ base: '/tmp/scratch', rest: '**' })
 })

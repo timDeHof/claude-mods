@@ -8,6 +8,7 @@ import {
   isInScope,
   isUnplaceable,
   isVolumeId,
+  resolveTarget,
   within,
 } from '../core/scope'
 import { EMPTY } from '../core/ticket'
@@ -107,17 +108,17 @@ export function gate(on: On): void {
 
     const cwd = await $.session.cwd()
     const named = 'notebook_path' in e ? e.notebook_path : e.file_path
-    // A relative path is the session directory's, whatever directory the
-    // file system call would start from.
-    const target = isAbsoluteGlob(named) ? named : `${cwd.replace(/[\\/]+$/, '')}/${named}`
+    // Made whole here, the way the tool's file system would read it, so the
+    // gate and the tool never start from different directories.
+    const target = resolveTarget(cwd, named)
     const root = await look($, cwd)
-    const real = await placed($, target)
+    const real = target === null ? undefined : await placed($, target)
 
     // The gate judges where a path lands, never how it is spelled, and
     // refuses what it cannot place: the tool might still open it.
     if (root.is !== 'there' || real === undefined) {
       return {
-        deny: `ticket-focus: ${target} cannot be placed in the file system, so it cannot be checked against the scope accepted with the ticket. ${ASK}`,
+        deny: `ticket-focus: ${named} cannot be placed in the file system, so it cannot be checked against the scope accepted with the ticket. ${ASK}`,
       }
     }
 
@@ -136,7 +137,7 @@ export function gate(on: On): void {
       deny:
         at.where === 'inside'
           ? `ticket-focus: ${at.path} is outside ${held}. ${ASK} They can widen the scope with /ticket scope.`
-          : `ticket-focus: ${target} is outside the project, and no absolute glob in ${held} names it. ${ASK} They can add its folder with /ticket scope.`,
+          : `ticket-focus: ${named} is outside the project, and no absolute glob in ${held} names it. ${ASK} They can add its folder with /ticket scope.`,
     }
   }).catch(($, e, next) =>
     next.called ? next(e) : { deny: 'ticket-focus: its scope guard failed.' },

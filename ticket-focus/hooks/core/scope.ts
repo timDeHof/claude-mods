@@ -78,11 +78,27 @@ export function isAbsoluteGlob(glob: string): boolean {
 
 // An absolute glob as the folder it names outright and the pattern below it:
 // the folder is what the file system can resolve, the pattern what is matched.
+// A bare drive (`C:`) is the folder open on that drive, so a drive's root
+// keeps its slash.
 export function globBase(glob: string): { base: string; rest: string } {
   const parts = (glob.startsWith('/') ? glob : glob.replace(/\\/g, '/')).split('/')
   const first = parts.findIndex(part => /[*?]/.test(part))
+  const folder = (first < 0 ? parts : parts.slice(0, first)).join('/').replace(/(.)\/+$/, '$1')
+  const base = folder === '' ? '/' : /^[A-Za-z]:$/.test(folder) ? `${folder}/` : folder
 
-  return first < 0
-    ? { base: glob, rest: '' }
-    : { base: parts.slice(0, first).join('/') || '/', rest: parts.slice(first).join('/') }
+  return { base, rest: first < 0 ? '' : parts.slice(first).join('/') }
+}
+
+// A tool's path made whole as its file system would read it, or null when it
+// has no place to judge. Under a drive, a path rooted with either slash is
+// that drive's root; anything else not absolute is below the session directory.
+export function resolveTarget(cwd: string, named: string): string | null {
+  if (isUnplaceable(named)) return null
+
+  const drive = /^[A-Za-z]:/.exec(cwd)?.[0]
+
+  if (drive !== undefined && /^[\\/]/.test(named)) return `${drive}${named}`
+  if (isAbsoluteGlob(named)) return named
+
+  return `${cwd.replace(/[\\/]+$/, '')}/${named}`
 }
