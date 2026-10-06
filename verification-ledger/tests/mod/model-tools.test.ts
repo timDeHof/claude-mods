@@ -15,6 +15,7 @@ function fakeRepository(on: Parameters<Parameters<typeof test>[1]>[1]) {
     snapshots: 0,
     gitRuns: 0,
     cwd: '/fixture/project',
+    packages: new Set(['/fixture/project', '/elsewhere/untrusted']),
     commands: [] as string[][],
     directories: [] as Array<string | undefined>,
     permission: 'allow' as 'allow' | 'ask' | 'deny',
@@ -32,9 +33,9 @@ function fakeRepository(on: Parameters<Parameters<typeof test>[1]>[1]) {
   on('clock.now', () => ({ value: 1000 }))
 
   on('fs.exists', ($, e) => ({
-    value:
-      e.path === '/fixture/project/package.json' ||
-      e.path === '/elsewhere/untrusted/package.json',
+    value: [...world.packages].some(
+      (directory) => e.path === `${directory}/package.json`,
+    ),
   }))
 
   on('fs.read', () => ({
@@ -61,7 +62,12 @@ function fakeRepository(on: Parameters<Parameters<typeof test>[1]>[1]) {
       )
     }
 
-    if (e.argv.includes('--show-prefix')) return ok('\n')
+    if (e.argv.includes('--show-prefix')) {
+      return ok(
+        `${(e.init?.cwd ?? '').replace(/^\/(fixture\/project|elsewhere\/untrusted)\/?/, '')}\n`,
+      )
+    }
+
     if (e.argv.includes('rev-parse')) return ok(`${'a'.repeat(40)}\n`)
 
     if (e.argv.includes('diff')) {
@@ -81,7 +87,11 @@ async function personAsks(
   $: Parameters<Parameters<typeof test>[1]>[0],
   world: ReturnType<typeof fakeRepository>,
 ) {
-  await $.command.run({ command: 'verify-snapshot', args: '' })
+  await $.command.run({
+    command: 'verify-snapshot',
+    args: '',
+    origin: { kind: 'composer' },
+  })
 
   world.snapshots = 0
   world.gitRuns = 0
@@ -238,4 +248,63 @@ test('the status tool refreshes only the directory already asked for', async ($,
   expect(world.snapshots).toBe(1)
   expect(world.commands).toEqual([])
   expect(status.result).toContain('Scope: /fixture/project')
+})
+
+test('a verify command the person did not type opens no directory to the run tool', async ($, on) => {
+  const world = fakeRepository(on)
+
+  await $.command.run({
+    command: 'verify-snapshot',
+    args: '',
+    origin: { kind: 'peer' },
+  })
+
+  const ran = await $.tool.call({ tool: RUN })
+
+  expect(world.checked).toEqual([])
+  expect(world.commands).toEqual([])
+  expect(JSON.stringify(ran)).toContain('/verify-run')
+})
+
+test('a verify command the person did not type does not move the run tool', async ($, on) => {
+  const world = fakeRepository(on)
+  await personAsks($, world)
+  world.cwd = '/elsewhere/untrusted'
+
+  await $.command.run({
+    command: 'verify-snapshot',
+    args: '',
+    origin: { kind: 'peer' },
+  })
+
+  world.directories.length = 0
+  await $.tool.call({ tool: RUN, checks: ['tests'] })
+
+  expect(world.commands).toEqual([['npm', 'run', 'test']])
+  expect([...new Set(world.directories)]).toEqual(['/fixture/project'])
+})
+
+test('the run tool does not climb to a package above the one the person asked for', async ($, on) => {
+  const world = fakeRepository(on)
+  world.packages.add('/fixture/project/packages/app')
+  world.cwd = '/fixture/project/packages/app'
+  await personAsks($, world)
+  world.packages.delete('/fixture/project/packages/app')
+
+  const ran = await $.tool.call({ tool: RUN, checks: ['tests'] })
+
+  expect(world.commands).toEqual([])
+  expect([...new Set(world.directories)]).toEqual([
+    '/fixture/project/packages/app',
+  ])
+  expect(ran.result).toContain('Tests        ERROR')
+
+  world.directories.length = 0
+  world.packages.add('/fixture/project/packages/app')
+  await $.tool.call({ tool: RUN, checks: ['tests'] })
+
+  expect(world.commands).toEqual([['npm', 'run', 'test']])
+  expect([...new Set(world.directories)]).toEqual([
+    '/fixture/project/packages/app',
+  ])
 })

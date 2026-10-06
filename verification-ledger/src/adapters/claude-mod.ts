@@ -42,6 +42,21 @@ async function current($: EngineInterface): Promise<LedgerState> {
 function record($: EngineInterface, event: LedgerEvent): Promise<unknown> {
   return update($, ledger, (state) => applyEvent(compatible(state), event));
 }
+
+// The directory a verify command typed by the person last covered, and the
+// only one the run tool may start scripts in. It is held here and not in
+// the ledger, which a command from any origin rewrites and which session
+// state exposes to other plugins. A reload clears it, and the run tool
+// then refuses until the person runs a verify command again.
+let approved: string | null = null;
+
+// Only the person's own message counts: Enter at the prompt, or their
+// message through Remote Control. A command started by a plugin, a peer
+// session, a schedule or the SDK does not.
+function fromPerson(e: { origin?: { kind: string } }): boolean {
+  return e.origin?.kind === "composer" || e.origin?.kind === "bridge";
+}
+
 let collecting = false;
 let running = false;
 let refreshQueued = false;
@@ -127,7 +142,10 @@ function refreshIfQueued($: EngineInterface): void {
 
 // Takes a snapshot of the package the session is in and reports it with
 // the ledger.
-async function snapshotReport($: EngineInterface): Promise<string> {
+async function snapshotReport(
+  $: EngineInterface,
+  approve: boolean,
+): Promise<string> {
   if (collecting) {
     return "Snapshot collection is already running.";
   }
@@ -142,6 +160,10 @@ async function snapshotReport($: EngineInterface): Promise<string> {
     }
 
     const { snapshot } = observed;
+
+    if (approve) {
+      approved = snapshot.scope;
+    }
 
     return [
       `Repository: ${snapshot.repositoryRoot}`,
@@ -175,11 +197,12 @@ async function statusReport($: EngineInterface): Promise<string> {
 }
 
 // Runs the checks and reports each outcome with the ledger. They run in
-// the package the session is in, or in `directory` when one is given.
+// the package the session is in, or only in `pinned` when one is given.
+// With `approve`, the directory they covered becomes the run tool's.
 async function runReport(
   $: EngineInterface,
   checkIds: readonly CheckId[],
-  directory?: string,
+  { pinned, approve }: { pinned?: string; approve?: boolean } = {},
 ): Promise<string> {
   if (running) {
     return "Verification checks are already running.";
@@ -193,11 +216,16 @@ async function runReport(
     for (const checkId of checkIds) {
       const outcome = await runCheck(checkId, {
         run: (argv, options) => $.process.run(argv, options),
-        cwd: () => directory ?? $.session.cwd(),
+        cwd: () => $.session.cwd(),
+        pinned,
         exists: (path) => $.fs.exists(path),
         read: (path) => $.fs.read(path),
         now: () => $.clock.now(),
         emit: async (event) => {
+          if (approve && event.type === "snapshot.observed") {
+            approved = event.scope;
+          }
+
           await record($, event);
         },
       });
@@ -286,8 +314,8 @@ export const register: Register = (on) => {
     };
   });
 
-  on("command.run", { command: "verify-snapshot" }, async ($) => {
-    return { text: await snapshotReport($) };
+  on("command.run", { command: "verify-snapshot" }, async ($, e) => {
+    return { text: await snapshotReport($, fromPerson(e)) };
   });
 
   on("command.run", { command: "verify-run" }, async ($, e) => {
@@ -299,7 +327,9 @@ export const register: Register = (on) => {
       return { text: error instanceof Error ? error.message : String(error) };
     }
 
-    return { text: await runReport($, checkIds) };
+    return {
+      text: await runReport($, checkIds, { approve: fromPerson(e) }),
+    };
   });
 
   // The ledger, for the model. Only a PASS row is evidence that a check
@@ -310,8 +340,9 @@ export const register: Register = (on) => {
   // person has not allowed: the status tool starts nothing new, and the run
   // tool asks for the engine's decision itself.
   //
-  // Both work only in the directory a verify command the person typed
-  // already covered. The model can move the session elsewhere, and must not
+  // The run tool works only in the directory a verify command the person
+  // typed already covered, and uses a package.json only if one sits
+  // directly in it. The model can move the session elsewhere, and must not
   // be able to pick where a project's scripts run by doing so.
   on("tool.call", { tool: STATUS_TOOL }, async ($) => {
     return { result: await statusReport($) };
@@ -331,9 +362,9 @@ export const register: Register = (on) => {
       };
     }
 
-    const { scope } = await current($);
+    const pinned = approved;
 
-    if (scope === null) {
+    if (pinned === null) {
       return {
         deny:
           "The user has not run a verify command in this session, so there " +
@@ -367,7 +398,7 @@ export const register: Register = (on) => {
       result: await runReport(
         $,
         checks === undefined ? CHECK_IDS : [...new Set(checks)],
-        scope,
+        { pinned },
       ),
     };
   }).catch(() => ({

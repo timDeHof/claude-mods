@@ -43,6 +43,9 @@ const OUTPUT_TAIL_LINES = 20;
 export interface RunCheckDependencies {
   run: ProcessRunner;
   cwd: () => string | Promise<string>;
+  // When set, the one directory whose package.json may be used. Nothing
+  // is searched for, from the session's directory or above this one.
+  pinned?: string;
   exists: (path: string) => boolean | Promise<boolean>;
   read: (path: string) => string | Promise<string>;
   now: () => number | Promise<number>;
@@ -95,12 +98,27 @@ export interface PackageSnapshot {
 }
 
 // Snapshots the package the session is in, or the whole repository when
-// no package.json is found.
+// no package.json is found. With `pinned` it snapshots that directory and
+// uses a package.json only if one sits directly in it.
 export async function collectPackageSnapshot({
   run,
   cwd,
+  pinned,
   exists,
-}: Pick<RunCheckDependencies, "run" | "cwd" | "exists">): Promise<PackageSnapshot> {
+}: Pick<
+  RunCheckDependencies,
+  "run" | "cwd" | "pinned" | "exists"
+>): Promise<PackageSnapshot> {
+  if (pinned !== undefined) {
+    return {
+      snapshot: await collectGitSnapshot(run, pinned),
+      start: pinned,
+      packageDirectory: (await exists(`${pinned}/package.json`))
+        ? pinned
+        : undefined,
+    };
+  }
+
   const start = await cwd();
   const repositoryRoot = await findRepositoryRoot(run, start);
   const packageDirectory = await findPackageDirectory(
@@ -212,7 +230,7 @@ export function parseCheckIds(args: string): CheckId[] {
 
 export async function runCheck(
   checkId: CheckId,
-  { run, cwd, exists, read, now, emit }: RunCheckDependencies,
+  { run, cwd, pinned, exists, read, now, emit }: RunCheckDependencies,
 ): Promise<CheckOutcome> {
   let before: GitSnapshot;
   let start: string;
@@ -223,7 +241,7 @@ export async function runCheck(
       snapshot: before,
       start,
       packageDirectory,
-    } = await collectPackageSnapshot({ run, cwd, exists }));
+    } = await collectPackageSnapshot({ run, cwd, pinned, exists }));
   } catch (error) {
     const message = messageOf(error);
     await emit({ type: "snapshot.failed", message });
@@ -242,7 +260,11 @@ export async function runCheck(
 
   try {
     if (packageDirectory === undefined) {
-      throw new Error(`No package.json found in ${start} or above it`);
+      throw new Error(
+        pinned === undefined
+          ? `No package.json found in ${start} or above it`
+          : `No package.json found in ${start}`,
+      );
     }
 
     command = await findCheckCommand(
