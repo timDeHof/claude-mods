@@ -3,6 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 type Sound = 'done' | 'need_you' | 'oops'
 
 const AFTER_KEY = 'afterSeconds'
+const MUTED_KEY = 'isMuted'
 const DEFAULT_AFTER = 20
 const MAX_FILES_SHOWN = 3
 const FILE_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit'])
@@ -32,10 +33,14 @@ const play = async ($: EngineInterface, sound: Sound) => {
 
 // Never awaited by an event hook: the sound must not hold up a dialog or a turn's end.
 const playQuietly = ($: EngineInterface, sound: Sound) => {
-  void play($, sound).catch(error =>
-    $.ui.log(`could not play ${sound}: ${String(error)}`, { to: 'debug' }),
-  )
+  void (async () => {
+    if (!(await readMuted($))) {
+      await play($, sound)
+    }
+  })().catch(error => $.ui.log(`could not play ${sound}: ${String(error)}`, { to: 'debug' }))
 }
+
+const readMuted = async ($: EngineInterface) => (await $.store.get(MUTED_KEY)) === true
 
 const readAfter = async ($: EngineInterface) => {
   const stored = await $.store.get(AFTER_KEY)
@@ -88,6 +93,10 @@ export const register: Register = on => {
       description: 'Set how many seconds a task must take before the done sound (0 = every task)',
       argumentHint: '[seconds]',
     })
+    await $.command.register({
+      name: 'tim-mute',
+      description: 'Turn the sounds off or back on; the pop-ups stay',
+    })
 
     return next(e)
   })
@@ -119,6 +128,17 @@ export const register: Register = on => {
       text: seconds === 0
         ? 'The done sound now plays after every task.'
         : `The done sound now plays after tasks longer than ${seconds}s.`,
+    }
+  })
+
+  on('command.run', { command: 'tim-mute' }, async $ => {
+    const isMuted = !(await readMuted($))
+    await $.store.set(MUTED_KEY, isMuted)
+
+    return {
+      text: isMuted
+        ? 'Sounds are off. Pop-ups still show. Run /tim-mute again to turn sounds back on.'
+        : 'Sounds are back on.',
     }
   })
 
@@ -155,7 +175,9 @@ export const register: Register = on => {
     }
 
     if (e.reason === 'error' || e.reason === 'refusal') {
+      const cause = e.reason === 'refusal' ? 'the model refused' : 'an error ended the task'
       playQuietly($, 'oops')
+      $.ui.toast(`Oops, ${cause} after ${formatDuration(e.durationMs)}`, { timeoutMs: 30_000 })
 
       return next(e)
     }
