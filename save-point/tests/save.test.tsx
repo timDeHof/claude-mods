@@ -1,7 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { backupOf, resolve, shownOf, unpacked } from '../hooks/core'
+import { EMPTY, backupOf, confined, resolve, shownOf, unpacked } from '../hooks/core'
+import type { SavePoint, SavedFile, Saves } from '../types'
 
 type Engine = Parameters<TestBody>[0]
 type On = Parameters<TestBody>[1]
@@ -11,7 +12,7 @@ const size = (text: string) => new TextEncoder().encode(text).length
 
 // Stands in for the engine: a project at CWD whose files are kept in memory,
 // and tools that change them. An Edit of a file named `refused` is denied.
-function world(on: On, files: Record<string, string> = {}) {
+function world(on: On, files: Record<string, string> = {}, stored?: Saves) {
   const seen = {
     files: Object.fromEntries(Object.entries(files).map(([name, text]) => [`${CWD}/${name}`, text])),
     // Files whose size on disk is not their text's: not text.
@@ -44,7 +45,10 @@ function world(on: On, files: Record<string, string> = {}) {
     return real
   }
 
-  mock.store(on)
+  // What an earlier session left in the store, when the test names it.
+  mock.store(on, stored === undefined ? {} : { [`saves:${CWD}`]: stored })
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('command.register', ($, e) => ({ value: { command: e.name } }))
   on('session.cwd', () => ({ value: seen.cwd }))
   on('session.root', () => ({ value: CWD }))
   on('turn.start', ($, e) => ({ turnId: e.turnId }))
@@ -741,4 +745,96 @@ test('each turn tells Git again to ignore the copies, once there are some', asyn
   expect(seen.toasts).toEqual([
     'Save Point could not tell Git to ignore .claude/save-points: its copies may be picked up.',
   ])
+})
+
+const hashOf = async (text: string) =>
+  [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))]
+    .map(byte => byte.toString(16).padStart(2, '0'))
+    .join('')
+const session = ($: Engine) => $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+// H1, H2
+test('a kept list puts back no file outside the project', async ($, on) => {
+  const copies = [backupOf(CWD, 1, 1), backupOf(CWD, 1, 2)] as const
+  const files: SavedFile[] = [
+    { path: '/elsewhere/rc', shown: '/elsewhere/rc', backup: copies[0], hash: await hashOf('old') },
+    { path: `${CWD}/a.txt`, shown: 'a.txt', backup: copies[1], hash: await hashOf('one') },
+  ]
+  const seen = world(on, { 'a.txt': 'two' }, {
+    ...EMPTY,
+    points: [{ id: 1, label: 'earlier', files, copies: 2, isUndone: false }],
+    next: 2,
+  })
+
+  seen.files['/elsewhere/rc'] = 'new'
+  seen.files[copies[0]] = JSON.stringify({ path: '/elsewhere/rc', text: 'old' })
+  seen.files[copies[1]] = JSON.stringify({ path: `${CWD}/a.txt`, text: 'one' })
+  await session($)
+
+  expect((await run($, 'savepoints')).text).toBe('Save point 1: earlier\n  a.txt')
+  expect((await run($, 'undo')).text).toBe('Put it back: a.txt.')
+  expect(seen.files[`${CWD}/a.txt`]).toBe('one')
+  expect(seen.files['/elsewhere/rc']).toBe('new')
+})
+
+// H3
+test('a kept list blanks no file that is not a copy', async ($, on) => {
+  const points: SavePoint[] = []
+
+  for (let id = 1; id <= 20; id += 1) {
+    const file: SavedFile = {
+      path: `${CWD}/a.txt`,
+      shown: 'a.txt',
+      // The oldest point names a file of the project as its copy.
+      backup: id === 1 ? `${CWD}/b.txt` : backupOf(CWD, id, 1),
+      hash: await hashOf(String(id)),
+    }
+
+    points.push({ id, label: `message ${id}`, files: [file], copies: 1, isUndone: false })
+  }
+
+  const seen = world(on, { 'a.txt': '20', 'b.txt': 'mine' }, { ...EMPTY, points, next: 21 })
+
+  await session($)
+  await begin($, 'message 21')
+  await write($, 'a.txt', '21')
+
+  expect(seen.files[`${CWD}/b.txt`]).toBe('mine')
+})
+
+test('a list is held to the project and to the copies folder', async () => {
+  const file = (path: string, backup: string | null): SavedFile => ({
+    path,
+    shown: path,
+    backup,
+    hash: backup === null ? null : 'hash',
+  })
+  const point = (id: number, files: SavedFile[]): SavePoint => ({
+    id,
+    label: '',
+    files,
+    copies: files.length,
+    isUndone: false,
+  })
+  const inside = file(`${CWD}/a.txt`, backupOf(CWD, 1, 1))
+  const created = file(`${CWD}/new.txt`, null)
+  const held = confined(
+    {
+      ...EMPTY,
+      points: [
+        point(1, [inside, created, file('/elsewhere/rc', backupOf(CWD, 1, 2))]),
+        point(2, [file(`${CWD}/b.txt`, `${CWD}/c.txt`)]),
+        point(3, [file(`${CWD}-other/a.txt`, backupOf(CWD, 3, 1))]),
+      ],
+      next: 4,
+    },
+    CWD,
+  )
+
+  // A point left with no file is not kept.
+  expect(held.points.map(one => one.id)).toEqual([1])
+  expect(held.points[0]?.files).toEqual([inside, created])
+  // The names its copies were given are not given again.
+  expect(held.points[0]?.copies).toBe(3)
+  expect(held.next).toBe(4)
 })
