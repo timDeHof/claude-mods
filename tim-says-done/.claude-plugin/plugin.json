@@ -1,0 +1,8 @@
+{
+  "name": "tim-says-done",
+  "version": "0.1.0",
+  "description": "Plays a sound and shows a pop-up when a long task ends, when your OK is needed, and when a task fails",
+  "author": {
+    "name": "Tim DeHof"
+  }
+}
