@@ -1,0 +1,9 @@
+{
+  "name": "receipt",
+  "version": "0.1.0",
+  "description": "Opens a shop-style receipt for this session with /receipt: prompts, files, lines, commands, time, tokens and the API price, with a button to copy it",
+  "author": {
+    "name": "Tim DeHof"
+  },
+  "types": "./types/index.d.ts"
+}
