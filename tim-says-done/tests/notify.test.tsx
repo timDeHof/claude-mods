@@ -150,6 +150,15 @@ test('a task the model refused plays the oops sound and says so', async ($, on) 
   expect(seen.toasts).toEqual(['Oops, the model refused after 5s'])
 })
 
+test('/tim-test oops plays the oops sound and shows the failure pop-up', async ($, on) => {
+  const seen = world(on)
+
+  expect((await run($, 'tim-test', 'oops')).text).toBe('Played /System/Library/Sounds/Basso.aiff')
+  expect(seen.toasts).toEqual(['Oops, an error ended the task after 0s'])
+  expect((await run($, 'tim-test', 'loud')).text).toContain('is not a test')
+  expect(seen.played).toHaveLength(1)
+})
+
 test('a wav file in the sounds folder is played in place of the system sound', async ($, on) => {
   const seen = world(on, {}, ['done.wav'])
 

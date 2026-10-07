@@ -67,6 +67,12 @@ const formatFiles = (files: readonly string[], cwd: string) => {
   return rest > 0 ? `${count}: ${shown}, +${rest} more` : `${count}: ${shown}`
 }
 
+const formatFailure = (reason: 'error' | 'refusal', ms: number) => {
+  const cause = reason === 'refusal' ? 'the model refused' : 'an error ended the task'
+
+  return `Oops, ${cause} after ${formatDuration(ms)}`
+}
+
 const describeRequest = (tool: string, input: unknown) => {
   if (tool === 'AskUserQuestion') {
     return 'Claude has a question for you'
@@ -86,7 +92,8 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'tim-test',
-      description: 'Play the done sound',
+      description: 'Play the done sound, or with "oops" the failure sound and its pop-up',
+      argumentHint: '[oops]',
     })
     await $.command.register({
       name: 'tim-after',
@@ -101,11 +108,25 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('command.run', { command: 'tim-test' }, async $ => {
+  on('command.run', { command: 'tim-test' }, async ($, e) => {
+    const typed = e.args.trim()
+
+    if (typed !== '' && typed !== 'oops') {
+      return { text: `"${typed}" is not a test. Use /tim-test or /tim-test oops.` }
+    }
+
+    const sound: Sound = typed === 'oops' ? 'oops' : 'done'
+
     try {
-      return { text: `Played ${await play($, 'done')}` }
+      const path = await play($, sound)
+
+      if (sound === 'oops') {
+        $.ui.toast(formatFailure('error', 0), { timeoutMs: 30_000 })
+      }
+
+      return { text: `Played ${path}` }
     } catch (error) {
-      return { text: `Could not play the done sound: ${String(error)}` }
+      return { text: `Could not play the ${sound} sound: ${String(error)}` }
     }
   })
 
@@ -175,9 +196,8 @@ export const register: Register = on => {
     }
 
     if (e.reason === 'error' || e.reason === 'refusal') {
-      const cause = e.reason === 'refusal' ? 'the model refused' : 'an error ended the task'
       playQuietly($, 'oops')
-      $.ui.toast(`Oops, ${cause} after ${formatDuration(e.durationMs)}`, { timeoutMs: 30_000 })
+      $.ui.toast(formatFailure(e.reason, e.durationMs), { timeoutMs: 30_000 })
 
       return next(e)
     }
