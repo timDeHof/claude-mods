@@ -37,7 +37,7 @@
     {
       "name": "tim-says-done",
       "source": "./tim-says-done",
-      "description": "Plays a sound when the agent is done with its turn, and shows a message in a popup"
+      "description": "Plays a sound and shows a pop-up when a long task ends, when your OK is needed, and when a task fails"
     },
     {
       "name": "fuel-gauge",
