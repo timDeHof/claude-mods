@@ -33,6 +33,16 @@
       "name": "save-point",
       "source": "./save-point",
       "description": "Copies each file before the agent first changes it, and puts the copies back on Undo"
+    },
+    {
+      "name": "tim-says-done",
+      "source": "./tim-says-done",
+      "description": "Plays a sound when the agent is done with its turn, and shows a message in a popup"
+    },
+    {
+      "name": "fuel-gauge",
+      "source": "./fuel-gauge",
+      "description": "Shows your 5-hour limit, weekly limit and context in the status line, warns at 80% and 95%, and opens three dials with /fuel"
     }
   ]
 }
