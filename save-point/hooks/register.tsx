@@ -5,6 +5,7 @@ import type { SavedFile } from '../types'
 import {
   EMPTY,
   began,
+  confined,
   filesLine,
   historyText,
   folderOf,
@@ -138,7 +139,7 @@ async function placed($: EngineInterface, path: string, cwd: string): Promise<st
 // itself: a link put in the copies' folder would send the write elsewhere.
 // Resolves whether it wrote.
 async function writeOwn($: EngineInterface, root: string, path: string, text: string): Promise<boolean> {
-  if ((await placed($, path, root)) !== path) return false
+  if (!isOwn(path, root) || (await placed($, path, root)) !== path) return false
 
   await $.fs.write(path, text)
 
@@ -220,7 +221,13 @@ async function trusted($: EngineInterface, file: SavedFile): Promise<string | nu
 
   if (text === null || (await hashOf(text)) !== file.hash) return null
 
-  return (await placed($, file.path, await $.session.root())) === file.path ? text : null
+  const root = await realOf($, await $.session.root())
+
+  // The same bounds a copy is made within: no file outside the project is
+  // written, whatever the list names.
+  if (root === undefined || !isInside(file.path, root) || !isOwn(file.backup, root)) return null
+
+  return (await placed($, file.path, root)) === file.path ? text : null
 }
 
 // Puts back every file changed since save point `id` started, and says what
@@ -282,13 +289,18 @@ export const register: Register = on => {
       argumentHint: '[hide | show]',
     })
 
-    const kept = await $.store.get(keyOf(await $.session.root())).catch(() => undefined)
+    const project = await $.session.root()
+    const kept = await $.store.get(keyOf(project)).catch(() => undefined)
+    const root = await realOf($, project)
 
     // A reload keeps the session's own list. A new session takes the stored one.
-    if (isSaves(kept)) {
+    // A list is taken only where the project can be told, to hold it to it.
+    if (isSaves(kept) && root !== undefined) {
+      const held = confined(kept, root)
+
       await update($, saves, now =>
         now.points.length === 0 && now.next === 1
-          ? { ...kept, open: null, pending: null, put: null, missed: null, owed: null }
+          ? { ...held, open: null, pending: null, put: null, missed: null, owed: null }
           : now,
       )
     }

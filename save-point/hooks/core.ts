@@ -74,6 +74,23 @@ export const isInside = (path: string, root: string): boolean => isUnder(path, r
 export const isOwn = (path: string, cwd: string): boolean =>
   isUnder(path.toLowerCase(), folderOf(cwd).toLowerCase(), cwd)
 
+// The list with only what the mod may write: files in the project `root`,
+// whose copies are in the copies' folder. A list kept by an earlier session
+// or an older version of the mod may name others. A point left with no file
+// is not kept.
+export function confined(saves: Saves, root: string): Saves {
+  const points = saves.points
+    .map(point => ({
+      ...point,
+      files: point.files.filter(
+        file => isInside(file.path, root) && (file.backup === null || isOwn(file.backup, root)),
+      ),
+    }))
+    .filter(point => point.files.length > 0)
+
+  return { ...saves, points }
+}
+
 // The path as the person reads it: without the project's folder when inside it.
 export function shownOf(path: string, cwd: string): string {
   const root = resolve('.', cwd)
