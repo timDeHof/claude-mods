@@ -1,0 +1,9 @@
+{
+  "name": "fuel-gauge",
+  "version": "0.1.0",
+  "description": "Shows your 5-hour limit, weekly limit and context in the status line, warns at 80% and 95%, and opens three dials with /fuel",
+  "author": {
+    "name": "Tim DeHof"
+  },
+  "types": "./types/index.d.ts"
+}
