@@ -133,6 +133,23 @@ test('a task that ends on an error plays the oops sound and says so', async ($, 
   expect(seen.toasts).toEqual(['Oops, an error ended the task after 1m 2s'])
 })
 
+test('a task the model refused plays the oops sound and says so', async ($, on) => {
+  const seen = world(on)
+
+  await $.turn.complete({
+    answer: '',
+    durationMs: 5000,
+    isAborted: false,
+    turnId: 'turn-1',
+    reason: 'refusal',
+    refusal: { category: null, explanation: null },
+  })
+  await settle()
+
+  expect(seen.played).toEqual(['afplay /System/Library/Sounds/Basso.aiff'])
+  expect(seen.toasts).toEqual(['Oops, the model refused after 5s'])
+})
+
 test('a wav file in the sounds folder is played in place of the system sound', async ($, on) => {
   const seen = world(on, {}, ['done.wav'])
 
