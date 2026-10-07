@@ -7,8 +7,10 @@ import {
   began,
   filesLine,
   historyText,
+  folderOf,
   ignoreOf,
   isCovered,
+  isInside,
   isOwn,
   isPlaceable,
   isSaves,
@@ -147,8 +149,7 @@ async function writeOwn($: EngineInterface, root: string, path: string, text: st
 const IGNORE = '*\n'
 
 // Whether Git is told to ignore the copies' folder, telling it when it is
-// not. A copy may be of a file from outside the project, and none joins a
-// folder Git would pick up.
+// not: no copy joins a folder Git would pick up.
 async function isIgnored($: EngineInterface, root: string): Promise<boolean> {
   const path = ignoreOf(root)
 
@@ -266,6 +267,9 @@ function rewind($: EngineInterface, id: number): Promise<string> {
   })
 }
 
+// The files outside the project this turn has said it does not copy.
+const told = new Set<string>()
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -297,6 +301,19 @@ export const register: Register = on => {
   // are still its own. The point is kept once the first file changes under it.
   on('turn.start', async ($, e, next) => {
     await inTurn(() => update($, saves, now => began(now, e.text)))
+    told.clear()
+
+    // The file that hides the copies is checked when a copy is made, and
+    // anything may rewrite it after: each turn puts it back as it was.
+    const root = await realOf($, await $.session.root()).catch(() => undefined)
+
+    if (root !== undefined && (await $.fs.exists(folderOf(root)).catch(() => false))) {
+      if (!(await isIgnored($, root).catch(() => false))) {
+        $.ui.toast(
+          `Save Point could not tell Git to ignore ${shownOf(folderOf(root), root)}: its copies may be picked up.`,
+        )
+      }
+    }
 
     return next(e)
   })
@@ -317,9 +334,23 @@ export const register: Register = on => {
       }
     }
 
-    // A file whose place cannot be told is not covered. One outside the
-    // project is: its copy sits in the project like any other.
+    // A file whose place cannot be told is not covered.
     if (root === undefined || path === undefined) return next(e)
+
+    // Nor is one outside the project: its copy would bring its text, which
+    // may be private, into a folder that is shared, synced and read by all.
+    if (!isInside(path, root)) {
+      const ran = await next(e)
+
+      if (ran.deny === undefined && ran.isError !== true && !told.has(path)) {
+        told.add(path)
+        $.ui.toast(
+          `Save Point does not copy ${shownOf(path, root)}: it is outside the project. Undo will not put it back.`,
+        )
+      }
+
+      return ran
+    }
 
     // Read now, while the file is as it was. Kept only once the change has
     // happened, so a change the person refuses leaves nothing behind. A copy
