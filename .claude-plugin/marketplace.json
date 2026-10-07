@@ -43,6 +43,11 @@
       "name": "fuel-gauge",
       "source": "./fuel-gauge",
       "description": "Shows your 5-hour limit, weekly limit and context in the status line, warns at 80% and 95%, and opens three dials with /fuel"
+    },
+    {
+      "name": "receipt",
+      "source": "./receipt",
+      "description": "Opens a shop-style receipt for this session with /receipt: prompts, files, lines, commands, time, tokens and the API price, with a button to copy it"
     }
   ]
 }
