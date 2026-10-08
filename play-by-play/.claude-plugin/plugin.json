@@ -1,6 +1,6 @@
 {
   "name": "play-by-play",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A one-line bar above the prompt that says in plain English what the agent is doing right now, with a panel of every step",
   "types": "./types/index.d.ts",
   "author": {
