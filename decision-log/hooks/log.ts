@@ -36,8 +36,8 @@ export const nameOf = (path: string, cwd: string) =>
 // Unicode marks as ignorable by default.
 const HIDDEN = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Cn}\p{Default_Ignorable_Code_Point}⠀]/gu
 
-// The model's words as one line the person can read. They are drawn in the
-// panel, so they are not trusted to draw as given.
+// Text as one line the panel can draw whole: no line break, none of the
+// characters above, no more than `max` characters.
 export const oneLine = (text: string, max: number) => {
   const line = text.replace(/\s+/g, ' ').replace(HIDDEN, '').trim()
 
@@ -60,20 +60,31 @@ export const resolvePath = (path: string, cwd: string) => {
 const isReversal = (value: unknown): value is Reversal => REVERSALS.includes(value as Reversal)
 
 // The decide tool's input, or the reason it is not one.
+//
+// The person answers the words the panel draws, and Overturn then points the
+// agent at its own record of the decision, which is the words as it gave
+// them. So the two are held to be the same text: words the panel would draw
+// any other way (cut short, on one line, less a hidden character) are
+// refused, never cleaned.
 export const parseGiven = (input: Record<string, unknown>, cwd: string): Given | { error: string } => {
-  const read = (name: string, max: number) => {
+  const fields = { choice: MAX_CHOICE, alternative: MAX_CHOICE, reason: MAX_REASON } as const
+  const given = { choice: '', alternative: '', reason: '' }
+
+  for (const name of ['choice', 'alternative', 'reason'] as const) {
     const value = input[name]
+    const text = typeof value === 'string' ? value.trim() : ''
 
-    return typeof value === 'string' ? oneLine(value, max) : ''
-  }
-  const given = {
-    choice: read('choice', MAX_CHOICE),
-    alternative: read('alternative', MAX_CHOICE),
-    reason: read('reason', MAX_REASON),
-  }
-  const missing = Object.entries(given).find(([, value]) => value === '')
+    if (text === '') return { error: `${name} must be a sentence of text` }
 
-  if (missing !== undefined) return { error: `${missing[0]} must be a sentence of text` }
+    if (oneLine(text, fields[name]) !== text) {
+      return {
+        error: `${name} must be one line of at most ${fields[name]} characters, with no control or hidden characters`,
+      }
+    }
+
+    given[name] = text
+  }
+
   if (!isReversal(input.reversal)) return { error: `reversal must be one of: ${REVERSALS.join(', ')}` }
 
   const { files } = input
