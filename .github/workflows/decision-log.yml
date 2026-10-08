@@ -1,0 +1,45 @@
+name: decision-log
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: decision-log-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The Claude Code release whose `claude plugin` commands these steps use.
+  CLAUDE_CODE_VERSION: 2.1.294
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: decision-log
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # The plugin has no package.json: its checks are Claude Code's own. A
+      # typecheck is not run here. It needs the claude-code type declarations,
+      # which Claude Code writes to .claude-plugin/types/ when a session loads
+      # the plugin, and that directory is not committed.
+
+      - name: Install Claude Code
+        run: npm install --global "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+
+      - name: Validate the plugin
+        run: claude plugin validate --strict .
+
+      - name: Plugin tests
+        run: claude plugin test
