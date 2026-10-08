@@ -48,6 +48,11 @@
       "name": "receipt",
       "source": "./receipt",
       "description": "Opens a shop-style receipt for this session with /receipt: prompts, files, lines, commands, time, tokens and the API price, with a button to copy it"
+    },
+    {
+      "name": "decision-log",
+      "source": "./decision-log",
+      "description": "Records each judgment call the agent makes with the files it names for it, lists its edits to those files under it, and opens them with /decisions to accept or overturn, hardest to reverse first"
     }
   ]
 }
