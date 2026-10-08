@@ -43,7 +43,7 @@ const save = async ($: EngineInterface, change: (last: Log) => Log) => {
 const file = ($: EngineInterface, loop: string | undefined, change: Change) =>
   save($, last => attach(last, loop ?? MAIN, change))
 
-// Puts the other option in the prompt box. The person sends it, or does not.
+// Asks for the other option in the prompt box. The person sends it, or does not.
 const overturn = async ($: EngineInterface, decision: Decision) => {
   const filled = await $.prompt.fill({ text: overturnText(decision), mode: 'append' })
 
@@ -79,7 +79,7 @@ export const register: Register = on => {
           choice: { type: 'string', description: 'What you chose, in one sentence.' },
           alternative: {
             type: 'string',
-            description: 'The option you rejected, in one sentence the user could send back as an instruction.',
+            description: 'The option you rejected, in one sentence, exact enough to act on if the user picks it.',
           },
           reason: { type: 'string', description: 'Why you chose it over the alternative.' },
           files: {

@@ -37,7 +37,7 @@ export const nameOf = (path: string, cwd: string) =>
 const HIDDEN = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Cn}\p{Default_Ignorable_Code_Point}⠀]/gu
 
 // The model's words as one line the person can read. They are drawn in the
-// panel and put in the prompt box, so they are not trusted to draw as given.
+// panel, so they are not trusted to draw as given.
 export const oneLine = (text: string, max: number) => {
   const line = text.replace(/\s+/g, ' ').replace(HIDDEN, '').trim()
 
@@ -246,9 +246,12 @@ export const REVERSAL_NOTES: Record<Reversal, string> = {
 
 export const formatCounts = (change: Pick<Change, 'added' | 'removed'>) => `+${change.added} -${change.removed}`
 
-// What Overturn puts in the prompt box for the person to send or edit.
-export const overturnText = (decision: Decision) =>
-  `Overturn ${labelOf(decision)}. You chose: "${decision.choice}". Do this instead: "${decision.alternative}". Redo the edits listed under ${labelOf(decision)} to match.`
+// What Overturn puts in the prompt box for the person to send or edit. It
+// names the decision and holds none of the agent's words: sent from the box
+// they would be the person's own instruction. The agent has its own record of
+// the decision to read the alternative from.
+export const overturnText = (decision: Pick<Decision, 'id'>) =>
+  `Overturn ${labelOf(decision)}. Use the alternative you recorded for it, and redo the edits listed under ${labelOf(decision)} to match.`
 
 // What the panel says of a decision with no edit listed under it.
 export const noEditsNote = (decision: Decision) =>
