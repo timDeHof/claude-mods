@@ -27,7 +27,7 @@
     {
       "name": "play-by-play",
       "source": "./play-by-play",
-      "description": "A bar above the prompt that says in plain English what the agent is doing right now"
+      "description": "A one-line bar above the prompt that says in plain English what the agent is doing right now, with a panel of every step"
     },
     {
       "name": "save-point",
