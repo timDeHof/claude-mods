@@ -172,15 +172,10 @@ function bash(call: Call): { text: string; detail?: string } {
   return known === undefined ? { text: `Running ${command}` } : { text: known, detail: command }
 }
 
-function edit(call: Call): string {
-  const file = fileOf(call.file_path)
-  const from = text(call.old_string)
-  const to = text(call.new_string)
-
-  if (from.trim() === '') return `Adding ${quote(to)} to ${file}`
-  if (to.trim() === '') return `Removing ${quote(from)} from ${file}`
-
-  return `Changing ${file} ${quote(from)} → ${quote(to)}`
+// What an edit changed, for the panel: `"$29" → "$39"`. An empty side is
+// `""`, so an addition or a removal reads the same way.
+function changeOf(call: Call): string {
+  return `${quote(text(call.old_string))} → ${quote(text(call.new_string))}`
 }
 
 // The servers whose names are not said as they are written.
@@ -226,7 +221,7 @@ export function describe(call: Call): string {
 
   switch (call.tool) {
     case 'Edit':
-      return edit(call)
+      return `Editing ${fileOf(call.file_path)}`
     case 'Write':
       return `Writing ${fileOf(call.file_path)}`
     case 'Read':
@@ -258,10 +253,14 @@ export function describe(call: Call): string {
 
 // The command a step ran, shown beside its line in the panel so the agent's
 // words for it can be checked. Nothing for a step whose line is the command.
-// For another server's tool, the tool's own name.
+// For another server's tool, the tool's own name, and for an edit what it
+// changed.
 export function detailFor(call: Call): string | undefined {
   const name = /^mcp__.+?__(.+)$/.exec(plain(call.tool))?.[1]
-  const detail = call.tool === 'Bash' ? bash(call).detail : name
+  let detail = name
+
+  if (call.tool === 'Bash') detail = bash(call).detail
+  if (call.tool === 'Edit') detail = changeOf(call)
 
   return detail === undefined ? undefined : clip(detail, LINE_LIMIT)
 }

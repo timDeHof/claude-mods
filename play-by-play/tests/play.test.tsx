@@ -146,7 +146,7 @@ test('the bar is one row that follows a task from its first step to done', async
 
     while ((await textsOf(ui))[0] !== ' ⠋ 5 ') await Promise.resolve()
 
-    expect(await textsOf(ui)).toEqual([' ⠋ 5 ', 'Changing pricing.html "$29" → "$39"', '2 failed'])
+    expect(await textsOf(ui)).toEqual([' ⠋ 5 ', 'Editing pricing.html', '2 failed'])
 
     seen.isHeld = false
     seen.release()
@@ -410,15 +410,14 @@ test('a task kept from before the bar listed every step draws with none', async 
 test('a step is said in plain words', async () => {
   const edit = { tool: 'Edit', file_path: 'C:\\site\\pricing.html' }
 
-  expect(describe({ ...edit, old_string: '$29', new_string: '$39' })).toBe(
-    'Changing pricing.html "$29" → "$39"',
-  )
-  expect(describe({ ...edit, old_string: '<b>Sale</b>', new_string: '' })).toBe(
-    'Removing "<b>Sale</b>" from pricing.html',
-  )
+  // The bar names the file. What changed in it is the panel's detail.
+  expect(describe({ ...edit, old_string: '$29', new_string: '$39' })).toBe('Editing pricing.html')
+  expect(detailFor({ ...edit, old_string: '$29', new_string: '$39' })).toBe('"$29" → "$39"')
+  expect(detailFor({ ...edit, old_string: '<b>Sale</b>', new_string: '' })).toBe('"<b>Sale</b>" → ""')
+  expect(detailFor({ ...edit, old_string: ' ', new_string: 'Sale' })).toBe('"" → "Sale"')
   expect(
-    describe({ ...edit, old_string: '\n  const price = computeTheMonthlyPrice(plan)\n}', new_string: 'x' }),
-  ).toBe('Changing pricing.html "const price = computeTh…" → "x"')
+    detailFor({ ...edit, old_string: '\n  const price = computeTheMonthlyPrice(plan)\n}', new_string: 'x' }),
+  ).toBe('"const price = computeTh…" → "x"')
   expect(describe({ tool: 'Write', file_path: '/site/about.html' })).toBe('Writing about.html')
   expect(describe({ tool: 'Grep', pattern: 'price' })).toBe('Searching the files for "price"')
   expect(describe({ tool: 'WebFetch', url: 'https://example.com/pricing?x=1' })).toBe(
@@ -560,15 +559,19 @@ test('a duration under a second is not said, nor one of a step kept from before'
   expect(durationNote(1000)).toBe('1s')
 })
 
-test('a command keeps its command beside it in the panel', async ($, on) => {
+test('a command keeps its command beside it in the panel, and an edit what it changed', async ($, on) => {
   world(on)
 
   const ui = await panel($)
 
   await start($)
   await $.tool.call({ tool: 'Bash', command: 'npm test', description: 'Run the tests' })
+  await $.tool.call({ tool: 'Edit', file_path: '/site/pricing.html', old_string: '$29', new_string: '$39' })
 
-  expect((await textsOf(ui)).slice(2)).toEqual(['1', '✓', 'Running the tests', '· npm test'])
+  expect((await textsOf(ui)).slice(2)).toEqual([
+    ...['1', '✓', 'Running the tests', '· npm test'],
+    ...['2', '✓', 'Editing pricing.html', '· "$29" → "$39"'],
+  ])
   await ui.unmount()
 })
 
