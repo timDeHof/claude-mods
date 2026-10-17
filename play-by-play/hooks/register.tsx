@@ -242,7 +242,7 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" paddingX={1}>
-        <Text weight="semibold">{summaryOf(now)}</Text>
+        <Text bold>{summaryOf(now)}</Text>
         <Box gap={1}>
           {pick('all', 'a', 'All')}
           {pick('failed', 'f', 'Failed')}

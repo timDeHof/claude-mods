@@ -265,6 +265,12 @@ test('the panel lists every step in order with how it ended, and the one still r
   const empty = await panel($)
 
   expect(await textsOf(empty)).toEqual(['Waiting for a task', RULE, 'No steps yet.'])
+  // Bold, not a weight: Claude Code 2.1.292 refuses a Text weight and draws no
+  // panel at all.
+  const header = (await empty.findAll({ type: 'Text' }))[0]
+
+  expect(header?.props.bold).toBe(true)
+  expect(header?.props.weight).toBeUndefined()
   await empty.unmount()
 
   for (const surface of ['terminal', 'desktop'] as const) {
