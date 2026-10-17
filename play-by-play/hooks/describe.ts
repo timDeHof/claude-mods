@@ -93,10 +93,14 @@ const GH_PR: Record<string, string> = {
   checks: 'Checking CI',
 }
 const SCRIPT = /\.(py|js|mjs|cjs|ts|tsx)$/
+// What joins, chains, pipes, redirects or substitutes commands. A command
+// with any of them is more than one, and said as it is.
+const COMPOUND = /[;&|`<>\n]|\$\(/
+const CD = /^cd \S+ && /
 
 // What a common command does, or nothing for one this does not know.
 function knownCommand(command: string): string | undefined {
-  const [name = '', sub = '', ...rest] = command.replace(/^cd \S+ && /, '').split(' ')
+  const [name = '', sub = '', ...rest] = command.replace(CD, '').split(' ')
   const args = [sub, ...rest]
 
   switch (name) {
@@ -159,7 +163,11 @@ function knownCommand(command: string): string | undefined {
 function bash(call: Call): { text: string; detail?: string } {
   const command = plain(text(call.command))
   const said = plain(text(call.description))
-  const known = said === '' ? knownCommand(command) : ing(said)
+  // Read before `plain` makes a newline a space.
+  const isSimple = !COMPOUND.test(text(call.command).trim().replace(CD, ''))
+  let known: string | undefined = ing(said)
+
+  if (said === '') known = isSimple ? knownCommand(command) : undefined
 
   return known === undefined ? { text: `Running ${command}` } : { text: known, detail: command }
 }
@@ -250,8 +258,10 @@ export function describe(call: Call): string {
 
 // The command a step ran, shown beside its line in the panel so the agent's
 // words for it can be checked. Nothing for a step whose line is the command.
+// For another server's tool, the tool's own name.
 export function detailFor(call: Call): string | undefined {
-  const detail = call.tool === 'Bash' ? bash(call).detail : undefined
+  const name = /^mcp__.+?__(.+)$/.exec(plain(call.tool))?.[1]
+  const detail = call.tool === 'Bash' ? bash(call).detail : name
 
   return detail === undefined ? undefined : clip(detail, LINE_LIMIT)
 }

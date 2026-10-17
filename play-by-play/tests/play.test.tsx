@@ -466,6 +466,24 @@ test('a command is said by what it is for, and the panel keeps the command', asy
   expect(describe(bash('python3 -c "print(1)"'))).toBe('Running python3 -c "print(1)"')
   expect(detailFor(bash('python3 -c "print(1)"'))).toBeUndefined()
   expect(detailFor({ tool: 'Read', file_path: '/site/a.html' })).toBeUndefined()
+
+  // More than one command is never said as its first: the rest would be hid.
+  for (const command of [
+    'git status; rm -rf out',
+    'npm test && rm -rf out',
+    'npm test & rm -rf out',
+    'cat a.txt | sh',
+    'ls `rm -rf out`',
+    'ls $(rm -rf out)',
+    'cat a.txt > b.txt',
+    'cat < a.txt',
+    'cd /site && git status || rm -rf out',
+  ]) {
+    expect(describe(bash(command))).toBe(`Running ${command}`)
+    expect(detailFor(bash(command))).toBeUndefined()
+  }
+
+  expect(describe(bash('git status\nrm -rf out'))).toBe('Running git status rm -rf out')
 })
 
 test("another server's tool is said as what it does, and where", async () => {
@@ -481,6 +499,13 @@ test("another server's tool is said as what it does, and where", async () => {
   expect(describe({ tool: 'mcp__github__create_issue', description: 'open a bug for the price' })).toBe(
     'Opening a bug for the price in GitHub',
   )
+
+  // The tool's own name is in the panel, beside the agent's words for it.
+  expect(detailFor({ tool: 'mcp__github__create_issue', description: 'open a bug for the price' })).toBe(
+    'create_issue',
+  )
+  expect(detailFor({ tool: 'mcp__plugin_aws-core_aws-mcp__aws___run_script' })).toBe('aws___run_script')
+  expect(detailFor({ tool: 'Monitor' })).toBeUndefined()
 })
 
 test("a helper's line says whose it is, and no line draws what a terminal acts on", async () => {
