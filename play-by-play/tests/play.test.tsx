@@ -1,16 +1,19 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { describe, lineFor, took } from '../hooks/describe'
-import { MAX_STEPS, droppedOf, endStep, rowsOf, startStep, summaryOf } from '../hooks/steps'
+import { describe, detailFor, lineFor, took } from '../hooks/describe'
+import { MAX_STEPS, droppedOf, durationNote, endStep, rowsOf, startStep, summaryOf } from '../hooks/steps'
 import type { Play } from '../types'
 
 type Engine = Parameters<TestBody>[0]
 type On = Parameters<TestBody>[1]
 
-// Stands in for the engine: tools that run, fail or are refused by the name
-// of the file they touch, one the test holds open, and a record of what was
-// opened and shown. Nothing here moves a panel's window: the kit answers no
+// A time the spinner's first frame falls on: a whole number of its turns.
+const NOW = Date.parse('2026-10-16T12:00:00Z')
+
+// Stands in for the engine: a clock in memory, tools that run, fail or are
+// refused by the name of the file they touch, one the test holds open, and a
+// record of what was opened and shown. Nothing here moves a panel's window: the kit answers no
 // `$.ui.scroll`, so a test sees only that the panel works without it.
 function world(on: On) {
   const seen = {
@@ -20,6 +23,7 @@ function world(on: On) {
     isPlaced: true,
     opened: [] as string[],
     toasts: [] as string[],
+    clock: mock.clock(on, { now: NOW }),
   }
 
   on('session.start', ($, e) => ({ cwd: e.cwd }))
@@ -92,6 +96,9 @@ const command = ($: Engine, args: string, kind: 'composer' | 'plugin' = 'compose
     presentation: { isFullscreen: true, columns: 120 },
   })
 
+const RULE = '─'.repeat(PANE.props.bodyColumns - 2)
+
+const begin = ($: Engine) => $.session.start({ cwd: '/site', surface: 'terminal', isInteractive: true })
 const start = ($: Engine) => $.turn.start({ text: 'Raise the price', turnId: 'turn-1' })
 const read = ($: Engine, file: string) => $.tool.call({ tool: 'Read', file_path: `/site/${file}` })
 const end = ($: Engine, reason: 'answer' | 'aborted' = 'answer') =>
@@ -119,7 +126,7 @@ test('the bar is one row that follows a task from its first step to done', async
     const ui = await bar($, surface)
 
     await start($)
-    expect(await textsOf(ui)).toEqual(['▶', 'Thinking about the next step'])
+    expect(await textsOf(ui)).toEqual([' ⠋ ', 'Thinking about the next step'])
 
     await read($, 'one.html')
     await read($, 'broken.html')
@@ -127,7 +134,7 @@ test('the bar is one row that follows a task from its first step to done', async
     await read($, 'four.html')
 
     // Ended steps are in the panel, not on the bar. The bar counts the failed.
-    expect(await textsOf(ui)).toEqual(['▶', 'Thinking about the next step', '2 failed'])
+    expect(await textsOf(ui)).toEqual([' ⠋ ', 'Thinking about the next step', '2 failed'])
 
     seen.isHeld = true
     const edit = $.tool.call({
@@ -137,18 +144,20 @@ test('the bar is one row that follows a task from its first step to done', async
       new_string: '$39',
     })
 
-    while ((await textsOf(ui))[0] !== '▶ 5') await Promise.resolve()
+    while ((await textsOf(ui))[0] !== ' ⠋ 5 ') await Promise.resolve()
 
-    expect(await textsOf(ui)).toEqual(['▶ 5', 'Changing pricing.html "$29" → "$39"', '2 failed'])
+    expect(await textsOf(ui)).toEqual([' ⠋ 5 ', 'Changing pricing.html "$29" → "$39"', '2 failed'])
 
     seen.isHeld = false
     seen.release()
     await edit
     await end($)
 
-    expect(await textsOf(ui)).toEqual(['✓ Done', 'in 1m 12s · 5 steps', '2 failed'])
+    expect(await textsOf(ui)).toEqual([' ✓ Done ', 'in 1m 12s · 5 steps', '2 failed'])
     expect((await ui.find({ key: 'steps' }))?.text).toBe('Steps')
+    expect((await ui.find({ key: 'steps' }))?.props.variant).toBe('primary')
     expect((await ui.find({ key: 'hide' }))?.text).toBe('Hide')
+    expect((await ui.find({ key: 'hide' }))?.props.plain).toBe(true)
     await ui.unmount()
   }
 })
@@ -161,18 +170,18 @@ test('the bar says how many more steps run beside the one it shows', async ($, o
 
   const first = read($, 'slow-one.html')
 
-  while ((await textsOf(ui))[0] !== '▶ 1') await Promise.resolve()
+  while ((await textsOf(ui))[0] !== ' ⠋ 1 ') await Promise.resolve()
 
   const releaseFirst = seen.release
   const second = read($, 'slow-two.html')
 
-  while ((await textsOf(ui))[0] !== '▶ 2') await Promise.resolve()
+  while ((await textsOf(ui))[0] !== ' ⠋ 2 ') await Promise.resolve()
 
-  expect(await textsOf(ui)).toEqual(['▶ 2', 'Reading slow-two.html · +1 more'])
+  expect(await textsOf(ui)).toEqual([' ⠋ 2 ', 'Reading slow-two.html', '· +1 more'])
 
   seen.release()
   await second
-  expect(await textsOf(ui)).toEqual(['▶ 1', 'Reading slow-one.html'])
+  expect(await textsOf(ui)).toEqual([' ⠋ 1 ', 'Reading slow-one.html'])
 
   releaseFirst()
   await first
@@ -188,10 +197,10 @@ test('the bar is drawn with the bar of the plugin beneath, not in its place', as
     const ui = await bar($, surface)
 
     await start($)
-    expect(await textsOf(ui)).toEqual(['▶', 'Thinking about the next step', 'Save point 1'])
+    expect(await textsOf(ui)).toEqual([' ⠋ ', 'Thinking about the next step', 'Save point 1'])
 
     await end($)
-    expect(await textsOf(ui)).toEqual(['✓ Done', 'in 1m 12s · 0 steps', 'Save point 1'])
+    expect(await textsOf(ui)).toEqual([' ✓ Done ', 'in 1m 12s · 0 steps', 'Save point 1'])
     await ui.unmount()
   }
 })
@@ -211,11 +220,11 @@ test('an interrupted task reads as stopped, and a helper turn ends nothing', asy
     agentId: 'agent-1',
   })
 
-  expect((await textsOf(ui))[0]).toBe('▶')
+  expect((await textsOf(ui))[0]).toBe(' ⠋ ')
 
   await end($, 'aborted')
 
-  expect(await textsOf(ui)).toEqual(['✗ Stopped', 'after 1m 12s · 0 steps'])
+  expect(await textsOf(ui)).toEqual([' ✗ Stopped ', 'after 1m 12s · 0 steps'])
   await ui.unmount()
 })
 
@@ -255,7 +264,7 @@ test('the panel lists every step in order with how it ended, and the one still r
   const seen = world(on)
   const empty = await panel($)
 
-  expect(await textsOf(empty)).toEqual(['Waiting for a task', 'No steps yet.'])
+  expect(await textsOf(empty)).toEqual(['Waiting for a task', RULE, 'No steps yet.'])
   await empty.unmount()
 
   for (const surface of ['terminal', 'desktop'] as const) {
@@ -273,6 +282,7 @@ test('the panel lists every step in order with how it ended, and the one still r
 
     expect(await textsOf(ui)).toEqual([
       'Working · 5 steps · 2 failed',
+      RULE,
       ...['1', '✓', 'Reading one.html'],
       ...['2', '✗', 'Reading broken.html'],
       ...['3', '✗', 'Reading refused.html'],
@@ -300,16 +310,18 @@ test('Failed lists the failed steps alone, and All lists them all again', async 
 
   expect((await ui.find({ key: 'all' }))?.props.variant).toBe('primary')
   expect((await ui.find({ key: 'failed' }))?.props.variant).toBeUndefined()
+  expect((await ui.find({ key: 'failed' }))?.props.plain).toBe(true)
+  expect((await ui.find({ key: 'latest' }))?.props.plain).toBe(true)
 
   await ui.press({ key: 'failed' })
 
   expect((await ui.find({ key: 'failed' }))?.props.variant).toBe('primary')
-  expect(await textsOf(ui)).toEqual(['Working · 1 step', 'No failed steps.'])
+  expect(await textsOf(ui)).toEqual(['Working · 1 step', RULE, 'No failed steps.'])
 
   await read($, 'broken.html')
   await read($, 'three.html')
 
-  expect(await textsOf(ui)).toEqual(['Working · 3 steps · 1 failed', '2', '✗', 'Reading broken.html'])
+  expect(await textsOf(ui)).toEqual(['Working · 3 steps · 1 failed', RULE, '2', '✗', 'Reading broken.html'])
 
   await ui.press({ key: 'all' })
 
@@ -340,7 +352,7 @@ test('/play-by-play off hides the bar and on shows the task where it stands', as
 
   expect(await ui.find({ type: 'Text' })).toBeUndefined()
   expect((await command($, ' ON ')).text).toBe('Play-by-Play is on.')
-  expect(await textsOf(ui)).toEqual(['▶', 'Thinking about the next step', '1 failed'])
+  expect(await textsOf(ui)).toEqual([' ⠋ ', 'Thinking about the next step', '1 failed'])
   await ui.unmount()
 })
 
@@ -365,7 +377,7 @@ test('only the person can hide or show the bar', async ($, on) => {
   await start($)
 
   expect((await command($, 'off', 'plugin')).text).toBe('Only the person can hide or show the bar.')
-  expect((await textsOf(ui))[0]).toBe('▶')
+  expect((await textsOf(ui))[0]).toBe(' ⠋ ')
   await ui.unmount()
 })
 
@@ -373,11 +385,13 @@ test('a long task keeps its newest 500 steps, and counts them all', async () => 
   let play: Play = { status: 'working', step: 0, running: [], steps: [], failed: 0, durationMs: 0 }
 
   for (let n = 1; n <= 510; n++) {
-    play = endStep(startStep(play, `call-${n}`, `Reading ${n}.html`), `call-${n}`, n % 100 !== 0)
+    const started = startStep(play, `call-${n}`, `Reading ${n}.html`, n * 1000)
+
+    play = endStep(started, `call-${n}`, n % 100 !== 0, n * 1000 + 1500)
   }
 
   expect(play.steps).toHaveLength(MAX_STEPS)
-  expect(rowsOf(play, 'all')[0]).toEqual({ n: 11, mark: 'ok', text: 'Reading 11.html' })
+  expect(rowsOf(play, 'all')[0]).toEqual({ n: 11, mark: 'ok', text: 'Reading 11.html', durationMs: 1500 })
   expect(droppedOf(play)).toBe(10)
   expect(summaryOf(play)).toBe('Working · 510 steps · 5 failed')
   expect(rowsOf(play, 'failed').map(row => row.n)).toEqual([100, 200, 300, 400, 500])
@@ -406,11 +420,6 @@ test('a step is said in plain words', async () => {
     describe({ ...edit, old_string: '\n  const price = computeTheMonthlyPrice(plan)\n}', new_string: 'x' }),
   ).toBe('Changing pricing.html "const price = computeTh…" → "x"')
   expect(describe({ tool: 'Write', file_path: '/site/about.html' })).toBe('Writing about.html')
-  // The command itself, never the agent's own words for it.
-  expect(describe({ tool: 'Bash', command: 'npm test', description: 'Run the tests' })).toBe(
-    'Running npm test',
-  )
-  expect(describe({ tool: 'Bash', command: 'npm  test\n' })).toBe('Running npm test')
   expect(describe({ tool: 'Grep', pattern: 'price' })).toBe('Searching the files for "price"')
   expect(describe({ tool: 'WebFetch', url: 'https://example.com/pricing?x=1' })).toBe(
     'Opening example.com',
@@ -418,8 +427,60 @@ test('a step is said in plain words', async () => {
   expect(describe({ tool: 'Agent', description: 'Find the price', prompt: '...' })).toBe(
     'Starting a helper: Find the price',
   )
-  expect(describe({ tool: 'mcp__github__create_issue' })).toBe('Using create issue (github)')
   expect(describe({ tool: 'Monitor' })).toBe('Using Monitor')
+})
+
+test('a command is said by what it is for, and the panel keeps the command', async () => {
+  const bash = (command: string, description?: string) => ({
+    tool: 'Bash',
+    command,
+    ...(description === undefined ? {} : { description }),
+  })
+
+  // The agent's own words, said as what it is doing.
+  expect(describe(bash('npm test', 'Run the tests'))).toBe('Running the tests')
+  expect(detailFor(bash('npm test', 'Run the tests'))).toBe('npm test')
+  expect(describe(bash('git checkout main', 'Checking out main'))).toBe('Checking out main')
+  expect(describe(bash('git status', 'show working tree status'))).toBe('Showing working tree status')
+  expect(describe(bash('git status', 'Git status of the repo'))).toBe('Git status of the repo')
+  expect(describe(bash('ls', 'Run\u200b the \u001b[2Jtests\nnow'))).toBe('Running the [2Jtests now')
+
+  // Without them, a command that is common reads by what it does.
+  expect(describe(bash('npm  test\n'))).toBe('Running the tests')
+  expect(detailFor(bash('npm  test\n'))).toBe('npm test')
+  expect(describe(bash('pnpm install'))).toBe('Installing packages')
+  expect(describe(bash('bun run build'))).toBe('Running the build script')
+  expect(describe(bash('cd /site && git status'))).toBe('Checking git status')
+  expect(describe(bash('git push origin main'))).toBe('Pushing the branch')
+  expect(describe(bash('gh pr checks 23'))).toBe('Checking CI')
+  expect(describe(bash('ls -la src/hooks'))).toBe('Listing hooks')
+  expect(describe(bash('ls'))).toBe('Listing the folder')
+  expect(describe(bash('head -n 20 /site/pricing.html'))).toBe('Reading pricing.html')
+  expect(describe(bash('rg price'))).toBe('Searching the files')
+  expect(describe(bash('mkdir -p out'))).toBe('Making a folder')
+  expect(describe(bash('rm -f /site/old.html'))).toBe('Removing old.html')
+  expect(describe(bash('curl -s https://example.com/api?x=1'))).toBe('Opening example.com')
+  expect(describe(bash('python3 scripts/build.py --fast'))).toBe('Running build.py')
+
+  // Anything else is the command itself.
+  expect(describe(bash('python3 -c "print(1)"'))).toBe('Running python3 -c "print(1)"')
+  expect(detailFor(bash('python3 -c "print(1)"'))).toBeUndefined()
+  expect(detailFor({ tool: 'Read', file_path: '/site/a.html' })).toBeUndefined()
+})
+
+test("another server's tool is said as what it does, and where", async () => {
+  expect(describe({ tool: 'mcp__github__create_issue' })).toBe('Creating issue in GitHub')
+  expect(describe({ tool: 'mcp__claude_ai_Gmail__search_threads' })).toBe('Searching threads in Gmail')
+  expect(describe({ tool: 'mcp__claude_ai_Google_Calendar__list_events' })).toBe(
+    'Listing events in Google Calendar',
+  )
+  expect(describe({ tool: 'mcp__plugin_aws-core_aws-mcp__aws___run_script', code: 'import boto3' })).toBe(
+    'Running script in AWS',
+  )
+  expect(describe({ tool: 'mcp__claude-in-chrome__tabs_context_mcp' })).toBe('Using tabs context mcp in Chrome')
+  expect(describe({ tool: 'mcp__github__create_issue', description: 'open a bug for the price' })).toBe(
+    'Opening a bug for the price in GitHub',
+  )
 })
 
 test("a helper's line says whose it is, and no line draws what a terminal acts on", async () => {
@@ -435,4 +496,106 @@ test('a duration reads as seconds, minutes or hours', async () => {
   expect(took(8200)).toBe('8s')
   expect(took(72000)).toBe('1m 12s')
   expect(took(3840000)).toBe('1h 4m')
+})
+
+test('a step of a second or more says how long it took, in the panel alone', async ($, on) => {
+  const seen = world(on)
+  const ui = await panel($)
+
+  await start($)
+  await read($, 'one.html')
+
+  const held = read($, 'slow.html')
+
+  while (!(await textsOf(ui)).includes('▶')) await Promise.resolve()
+
+  await seen.clock.advance(3000)
+  // A running step says nothing of its time.
+  expect((await textsOf(ui)).slice(-3)).toEqual(['2', '▶', 'Reading slow.html'])
+
+  seen.release()
+  await held
+
+  expect((await textsOf(ui)).slice(2)).toEqual([
+    ...['1', '✓', 'Reading one.html'],
+    ...['2', '✓', 'Reading slow.html', '3s'],
+  ])
+  await ui.unmount()
+})
+
+test('a duration under a second is not said, nor one of a step kept from before', async () => {
+  // A step started before 0.3.0, which has no time.
+  const running = [{ id: 'a', n: 1, text: 'Reading a.html' }]
+  const old = { status: 'working', step: 1, running, steps: [], failed: 0, durationMs: 0 }
+  const play = endStep(old as unknown as Play, 'a', true, NOW)
+
+  expect(rowsOf(play, 'all')).toEqual([{ n: 1, mark: 'ok', text: 'Reading a.html' }])
+  expect(durationNote(999)).toBe('')
+  expect(durationNote(undefined)).toBe('')
+  expect(durationNote(1000)).toBe('1s')
+})
+
+test('a command keeps its command beside it in the panel', async ($, on) => {
+  world(on)
+
+  const ui = await panel($)
+
+  await start($)
+  await $.tool.call({ tool: 'Bash', command: 'npm test', description: 'Run the tests' })
+
+  expect((await textsOf(ui)).slice(2)).toEqual(['1', '✓', 'Running the tests', '· npm test'])
+  await ui.unmount()
+})
+
+// Counts the times the spinner's time is written.
+function ticks(on: On) {
+  const seen = { count: 0 }
+
+  on('state.set', { plugin: 'play-by-play', key: 'tick' }, ($, e, next) => {
+    seen.count++
+
+    return next(e)
+  })
+
+  return seen
+}
+
+test('the working bar turns its spinner and counts the time, and stops when the task ends', async ($, on) => {
+  const seen = world(on)
+  const written = ticks(on)
+
+  await begin($)
+
+  const ui = await bar($)
+
+  // Nothing ticks while no task runs.
+  await seen.clock.advance(1000)
+  expect(written.count).toBe(0)
+
+  await start($)
+  await seen.clock.advance(250)
+  expect(await textsOf(ui)).toEqual([' ⠴ ', 'Thinking about the next step', '· 0s'])
+
+  await seen.clock.advance(1750)
+  expect(await textsOf(ui)).toEqual([' ⠹ ', 'Thinking about the next step', '· 2s'])
+
+  expect(written.count).toBe(8)
+
+  await end($)
+  await seen.clock.advance(1000)
+  expect(written.count).toBe(8)
+  expect(await textsOf(ui)).toEqual([' ✓ Done ', 'in 1m 12s · 0 steps'])
+  await ui.unmount()
+})
+
+test('nothing ticks while the bar is off', async ($, on) => {
+  const seen = world(on)
+  const written = ticks(on)
+
+  await begin($)
+  await command($, 'off')
+  await start($)
+  await seen.clock.advance(1000)
+
+  expect(written.count).toBe(0)
 })
