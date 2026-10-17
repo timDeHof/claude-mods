@@ -2,8 +2,22 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Filter, Play } from '../types'
-import { lineFor } from './describe'
-import { IDLE, countOf, droppedOf, endStep, failedNote, rowsOf, startStep, summaryOf, tookNote } from './steps'
+import { detailFor, lineFor } from './describe'
+import {
+  IDLE,
+  TICK_MS,
+  countOf,
+  droppedOf,
+  durationNote,
+  elapsedOf,
+  endStep,
+  failedNote,
+  frameOf,
+  rowsOf,
+  startStep,
+  summaryOf,
+  tookNote,
+} from './steps'
 
 const PANE = 'play-by-play'
 const PANE_TITLE = 'Steps'
@@ -11,6 +25,7 @@ const PANE_TITLE = 'Steps'
 const play = atom({ plugin: 'play-by-play', key: 'play' } as const, IDLE)
 const isOn = atom({ plugin: 'play-by-play', key: 'isOn' } as const, true)
 const filter = atom({ plugin: 'play-by-play', key: 'filter' } as const, 'all' as Filter)
+const tick = atom({ plugin: 'play-by-play', key: 'tick' } as const, 0)
 
 // The origins that are the person's own gesture: Enter at the prompt, the
 // Remote Control bridge, and the host's own turn under `claude -p`.
@@ -23,6 +38,18 @@ const USAGE =
 
 const MARKS = { ok: '✓', failed: '✗', running: '▶' } as const
 const MARK_COLORS = { ok: 'success', failed: 'error', running: 'suggestion' } as const
+// The widest duration the panel says, `59m 59s`.
+const DURATION_WIDTH = 7
+
+// The time moves on only while the bar draws a task at work, so nothing else
+// is drawn again for it.
+const turn = async ($: EngineInterface) => {
+  if ((await read($, play)).status !== 'working' || !(await read($, isOn))) return
+
+  const now = await $.clock.now()
+
+  await update($, tick, () => now)
+}
 
 // The panel's newest step is its last row. A window that cannot be moved is
 // left where it stands: the panel is no less open for it.
@@ -46,6 +73,11 @@ export const register: Register = on => {
       name: 'play-by-play',
       description: 'Open the list of steps, or show or hide the bar that says what the agent is doing',
       argumentHint: '[on | off]',
+    })
+
+    // Started again by a reload, which ends the last one.
+    $.clock.every(TICK_MS, () => {
+      void turn($).catch(error => $.ui.log(`could not turn the spinner: ${String(error)}`, { to: 'debug' }))
     })
 
     return next(e)
@@ -74,7 +106,9 @@ export const register: Register = on => {
   // A task is one turn of the main conversation. A helper's run raises no
   // `turn.start`, so its steps join the task that started it.
   on('turn.start', async ($, e, next) => {
-    await update($, play, (): Play => ({ ...IDLE, status: 'working' }))
+    const now = await $.clock.now()
+
+    await update($, play, (): Play => ({ ...IDLE, status: 'working', startedAt: now }))
 
     return next(e)
   })
@@ -83,10 +117,12 @@ export const register: Register = on => {
   // where the task stands.
   on('tool.call', async ($, e, next) => {
     const text = lineFor(e, e.agentId)
+    const detail = detailFor(e)
     const id = e.tool_use_id
+    const startedAt = await $.clock.now()
     let isOk = false
 
-    await update($, play, now => startStep(now, id, text))
+    await update($, play, now => startStep(now, id, text, startedAt, detail))
 
     try {
       const ran = await next(e)
@@ -95,7 +131,9 @@ export const register: Register = on => {
 
       return ran
     } finally {
-      await update($, play, now => endStep(now, id, isOk))
+      const endedAt = await $.clock.now()
+
+      await update($, play, now => endStep(now, id, isOk, endedAt))
     }
   })
 
@@ -113,8 +151,9 @@ export const register: Register = on => {
     return done
   })
 
-  // One row: what the agent is doing now, or how the task ended. The steps
-  // themselves are in the panel.
+  // One row: what the agent is doing now, or how the task ended, led by a
+  // chip in the color of where the task stands. The steps themselves are in
+  // the panel.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const now = await read($, play)
 
@@ -134,36 +173,44 @@ export const register: Register = on => {
       $.ui.toast('Play-by-Play is hidden. /play-by-play on shows it.')
     }
 
+    const working = async () => {
+      const at = await read($, tick)
+      const frame = frameOf(at)
+      const elapsed = elapsedOf(now, at)
+
+      return (
+        <Box gap={1} flexShrink={1}>
+          <Text inverse color="suggestion">
+            {current === undefined ? ` ${frame} ` : ` ${frame} ${current.n} `}
+          </Text>
+          <Text wrap="truncate-end">{current === undefined ? 'Thinking about the next step' : current.text}</Text>
+          {others > 0 && <Text dimColor>{`· +${others} more`}</Text>}
+          {elapsed !== '' && <Text dimColor>{`· ${elapsed}`}</Text>}
+        </Box>
+      )
+    }
+
+    const ended = (
+      <Box gap={1} flexShrink={1}>
+        <Text inverse color={now.status === 'done' ? 'success' : 'error'}>
+          {now.status === 'done' ? ' ✓ Done ' : ' ✗ Stopped '}
+        </Text>
+        <Text dimColor wrap="truncate-end">
+          {`${tookNote(now)} · ${countOf(now)}`}
+        </Text>
+      </Box>
+    )
+
     return (
       <Box flexDirection="column">
         <Box justifyContent="space-between" gap={2}>
-          {now.status === 'working' ? (
-            <Box gap={1} flexShrink={1}>
-              <Text bold color="suggestion">
-                {current === undefined ? '▶' : `▶ ${current.n}`}
-              </Text>
-              <Text bold wrap="truncate-end">
-                {current === undefined
-                  ? 'Thinking about the next step'
-                  : `${current.text}${others > 0 ? ` · +${others} more` : ''}`}
-              </Text>
-            </Box>
-          ) : (
-            <Box gap={1} flexShrink={1}>
-              <Text bold color={now.status === 'done' ? 'success' : 'error'}>
-                {now.status === 'done' ? '✓ Done' : '✗ Stopped'}
-              </Text>
-              <Text dimColor wrap="truncate-end">
-                {`${tookNote(now)} · ${countOf(now)}`}
-              </Text>
-            </Box>
-          )}
+          {now.status === 'working' ? await working() : ended}
           <Box gap={1} flexShrink={0}>
             {failed !== '' && <Text color="error">{failed}</Text>}
-            <Button key="steps" hotkey="s" onPress={() => void openSteps($)}>
+            <Button key="steps" hotkey="s" variant="primary" onPress={() => void openSteps($)}>
               Steps
             </Button>
-            <Button key="hide" hotkey="h" onPress={() => void hide()}>
+            <Button key="hide" hotkey="h" plain dimColor onPress={() => void hide()}>
               Hide
             </Button>
           </Box>
@@ -181,38 +228,60 @@ export const register: Register = on => {
     const dropped = droppedOf(now)
     const width = String(rows.at(-1)?.n ?? 0).length
 
-    const pick = (key: Filter, hotkey: string, label: string) => (
-      <Button
-        key={key}
-        hotkey={hotkey}
-        variant={shown === key ? 'primary' : undefined}
-        onPress={() => void update($, filter, () => key)}
-      >
-        {label}
-      </Button>
-    )
+    // The filter shown is the one primary Button; the others sit back.
+    const pick = (key: Filter, hotkey: string, label: string) =>
+      shown === key ? (
+        <Button key={key} hotkey={hotkey} variant="primary" onPress={() => void update($, filter, () => key)}>
+          {label}
+        </Button>
+      ) : (
+        <Button key={key} hotkey={hotkey} plain dimColor onPress={() => void update($, filter, () => key)}>
+          {label}
+        </Button>
+      )
 
     return (
       <Box flexDirection="column" paddingX={1}>
         <Text bold>{summaryOf(now)}</Text>
-        <Box gap={1} marginBottom={1}>
+        <Box gap={1}>
           {pick('all', 'a', 'All')}
           {pick('failed', 'f', 'Failed')}
-          <Button key="latest" hotkey="l" onPress={() => void showLatest($)}>
+          <Button key="latest" hotkey="l" plain dimColor onPress={() => void showLatest($)}>
             Latest
           </Button>
         </Box>
+        <Text dimColor>{'─'.repeat(Math.max(0, e.props.bodyColumns - 2))}</Text>
         {dropped > 0 && <Text dimColor>{`${dropped} earlier ${dropped === 1 ? 'step' : 'steps'} not kept`}</Text>}
         {rows.length === 0 && <Text dimColor>{shown === 'failed' ? 'No failed steps.' : 'No steps yet.'}</Text>}
-        {rows.map(row => (
-          <Box gap={1}>
-            <Text dimColor>{String(row.n).padStart(width)}</Text>
-            <Text color={MARK_COLORS[row.mark]}>{MARKS[row.mark]}</Text>
-            <Text dimColor={row.mark === 'ok'} wrap="truncate-end">
-              {row.text}
-            </Text>
-          </Box>
-        ))}
+        {rows.map(row => {
+          const took = durationNote(row.durationMs)
+
+          return (
+            <Box gap={1}>
+              <Text dimColor>{String(row.n).padStart(width)}</Text>
+              <Text color={MARK_COLORS[row.mark]}>{MARKS[row.mark]}</Text>
+              <Box gap={1} flexGrow={1} flexShrink={1}>
+                {row.mark === 'ok' ? (
+                  <Text dimColor wrap="truncate-end">
+                    {row.text}
+                  </Text>
+                ) : (
+                  <Text color={MARK_COLORS[row.mark]} wrap="truncate-end">
+                    {row.text}
+                  </Text>
+                )}
+                {row.detail !== undefined && (
+                  <Text dimColor wrap="truncate-end">
+                    {`· ${row.detail}`}
+                  </Text>
+                )}
+              </Box>
+              <Box width={DURATION_WIDTH} flexShrink={0} justifyContent="flex-end">
+                {took !== '' && <Text dimColor>{took}</Text>}
+              </Box>
+            </Box>
+          )
+        })}
       </Box>
     )
   })

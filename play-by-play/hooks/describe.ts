@@ -43,22 +43,176 @@ function hostOf(url: string): string {
 
 type Call = { tool: string } & Record<string, unknown>
 
-function edit(call: Call): string {
-  const file = fileOf(call.file_path)
-  const from = text(call.old_string)
-  const to = text(call.new_string)
+// The words an agent starts a step's description with, as `ing` says them.
+const VERBS = new Set(
+  (
+    'add analyze apply build call cancel change check clean clone close commit compare compile ' +
+    'confirm convert copy count create debug delete deploy describe download edit execute extract ' +
+    'fetch find fix format generate get inspect install kill launch lint list load locate look make ' +
+    'measure merge move open parse print profile publish pull push query read rebase refresh remove ' +
+    'rename render replace reset restore run save scan search see send set show sort stage start ' +
+    'stop sync test trace uninstall update upload validate verify view wait watch write'
+  ).split(' '),
+)
+// The verbs whose last letter is doubled before -ing.
+const DOUBLED = new Set(['commit', 'debug', 'get', 'run', 'scan', 'set', 'stop'])
 
-  if (from.trim() === '') return `Adding ${quote(to)} to ${file}`
-  if (to.trim() === '') return `Removing ${quote(from)} from ${file}`
+// `Run the tests` as `Running the tests`. Words that start with no verb the
+// list knows are kept as they are.
+function ing(phrase: string): string {
+  const [first = '', ...rest] = phrase.split(' ')
+  const verb = first.toLowerCase()
+  let said = first
 
-  return `Changing ${file} ${quote(from)} → ${quote(to)}`
+  if (VERBS.has(verb)) {
+    if (DOUBLED.has(verb)) said = `${verb}${verb.at(-1)}ing`
+    else if (/[^e]e$/.test(verb)) said = `${verb.slice(0, -1)}ing`
+    else said = `${verb}ing`
+  }
+
+  return [said.charAt(0).toUpperCase() + said.slice(1), ...rest].join(' ')
 }
 
-// An MCP tool is listed as `mcp__<server>__<name>`.
-function other(tool: string): string {
+// The first word of `words` that is no flag.
+const argOf = (words: string[]) => words.find(word => !word.startsWith('-'))
+
+const GIT: Record<string, string> = {
+  status: 'Checking git status',
+  diff: 'Comparing changes',
+  log: 'Reading git history',
+  fetch: 'Fetching from the remote',
+  pull: 'Pulling changes',
+  push: 'Pushing the branch',
+  commit: 'Committing changes',
+  checkout: 'Switching branches',
+  switch: 'Switching branches',
+}
+const GH_PR: Record<string, string> = {
+  view: 'Reading the pull request',
+  create: 'Opening a pull request',
+  checks: 'Checking CI',
+}
+const SCRIPT = /\.(py|js|mjs|cjs|ts|tsx)$/
+// What joins, chains, pipes, redirects or substitutes commands. A command
+// with any of them is more than one, and said as it is.
+const COMPOUND = /[;&|`<>\n]|\$\(/
+const CD = /^cd \S+ && /
+
+// What a common command does, or nothing for one this does not know.
+function knownCommand(command: string): string | undefined {
+  const [name = '', sub = '', ...rest] = command.replace(CD, '').split(' ')
+  const args = [sub, ...rest]
+
+  switch (name) {
+    case 'git':
+      return GIT[sub]
+    case 'npm':
+    case 'pnpm':
+    case 'yarn':
+    case 'bun':
+      if (sub === 'test' || sub === 't') return 'Running the tests'
+      if (sub === 'install' || sub === 'i') return 'Installing packages'
+      if (sub === 'run' && rest[0] !== undefined) return `Running the ${rest[0]} script`
+      if (name === 'bun' && SCRIPT.test(sub)) return `Running ${fileOf(sub)}`
+
+      return undefined
+    case 'gh':
+      return sub === 'pr' ? GH_PR[rest[0] ?? ''] : undefined
+    case 'ls': {
+      const dir = argOf(args)
+
+      return dir === undefined || dir === '' ? 'Listing the folder' : `Listing ${fileOf(dir)}`
+    }
+    case 'cat':
+    case 'head':
+    case 'tail': {
+      // `-n 20` takes a value: the file is the last word.
+      const file = args.at(-1)
+
+      return file === undefined || file.startsWith('-') ? undefined : `Reading ${fileOf(file)}`
+    }
+    case 'grep':
+    case 'rg':
+      return 'Searching the files'
+    case 'mkdir':
+      return 'Making a folder'
+    case 'rm': {
+      const file = argOf(args)
+
+      return file === undefined ? undefined : `Removing ${fileOf(file)}`
+    }
+    case 'curl':
+    case 'wget': {
+      const url = args.find(word => /^https?:\/\//.test(word))
+
+      return url === undefined ? undefined : `Opening ${hostOf(url)}`
+    }
+    case 'python':
+    case 'python3':
+    case 'node':
+    case 'tsx':
+      return SCRIPT.test(sub) ? `Running ${fileOf(sub)}` : undefined
+    default:
+      return undefined
+  }
+}
+
+// A command, said as what it is for, with the command itself as its detail
+// for the panel. The agent's words for it come first: they say why. With
+// none, a common command says what it does, and any other is said as is.
+function bash(call: Call): { text: string; detail?: string } {
+  const command = plain(text(call.command))
+  const said = plain(text(call.description))
+  // Read before `plain` makes a newline a space.
+  const isSimple = !COMPOUND.test(text(call.command).trim().replace(CD, ''))
+  let known: string | undefined = ing(said)
+
+  if (said === '') known = isSimple ? knownCommand(command) : undefined
+
+  return known === undefined ? { text: `Running ${command}` } : { text: known, detail: command }
+}
+
+// What an edit changed, for the panel: `"$29" → "$39"`. An empty side is
+// `""`, so an addition or a removal reads the same way.
+function changeOf(call: Call): string {
+  return `${quote(text(call.old_string))} → ${quote(text(call.new_string))}`
+}
+
+// The servers whose names are not said as they are written.
+const SERVERS: Record<string, string> = { aws: 'AWS', 'claude-in-chrome': 'Chrome', github: 'GitHub' }
+
+// `claude_ai_Google_Calendar` as `Google Calendar`, `plugin_aws-core_aws-mcp`
+// as `AWS`.
+function serverOf(server: string): string {
+  const name = server
+    .replace(/^claude_ai_/, '')
+    .replace(/^plugin_[^_]+_/, '')
+    .replace(/-mcp$/, '')
+    .replace(/_/g, ' ')
+
+  return SERVERS[name.toLowerCase()] ?? name.charAt(0).toUpperCase() + name.slice(1)
+}
+
+// An MCP tool is listed as `mcp__<server>__<name>`, and said from its name's
+// first verb on: `aws___run_script` is `Running script`.
+function other(call: Call): string {
+  const tool = plain(call.tool)
   const [, server, name] = /^mcp__(.+?)__(.+)$/.exec(tool) ?? []
 
-  return name === undefined ? `Using ${tool}` : `Using ${name.replace(/_/g, ' ')} (${server})`
+  if (server === undefined || name === undefined) return `Using ${tool}`
+
+  const said = plain(text(call.description))
+  const words = name
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[_\s]+/)
+    .filter(Boolean)
+  const verb = words.findIndex(word => VERBS.has(word))
+  let what = ing(said)
+
+  if (said === '') what = verb === -1 ? `Using ${words.join(' ')}` : ing(words.slice(verb).join(' '))
+
+  return `${what} in ${serverOf(server)}`
 }
 
 // What a tool call is doing, in words a person who never saw the tool reads.
@@ -67,16 +221,15 @@ export function describe(call: Call): string {
 
   switch (call.tool) {
     case 'Edit':
-      return edit(call)
+      return `Editing ${fileOf(call.file_path)}`
     case 'Write':
       return `Writing ${fileOf(call.file_path)}`
     case 'Read':
       return `Reading ${fileOf(call.file_path)}`
     case 'NotebookEdit':
       return `Changing notebook ${fileOf(call.notebook_path)}`
-    // The command itself: the agent's own words for it could say anything.
     case 'Bash':
-      return `Running ${plain(text(call.command))}`
+      return bash(call).text
     case 'Grep':
       return `Searching the files for ${quote(text(call.pattern))}`
     case 'Glob':
@@ -94,8 +247,22 @@ export function describe(call: Call): string {
     case 'AskUserQuestion':
       return 'Asking you a question'
     default:
-      return other(plain(call.tool))
+      return other(call)
   }
+}
+
+// The command a step ran, shown beside its line in the panel so the agent's
+// words for it can be checked. Nothing for a step whose line is the command.
+// For another server's tool, the tool's own name, and for an edit what it
+// changed.
+export function detailFor(call: Call): string | undefined {
+  const name = /^mcp__.+?__(.+)$/.exec(plain(call.tool))?.[1]
+  let detail = name
+
+  if (call.tool === 'Bash') detail = bash(call).detail
+  if (call.tool === 'Edit') detail = changeOf(call)
+
+  return detail === undefined ? undefined : clip(detail, LINE_LIMIT)
 }
 
 // One line of the bar: a helper's steps say whose they are.
