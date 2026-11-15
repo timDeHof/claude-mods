@@ -434,3 +434,15 @@ test('export appends the records in the work-log format, and a second export kee
   expect((await touches($, 'export notes/worklog.md')).text).toBe(`Appended T1 to T2 to ${CWD}/notes/worklog.md.`)
   expect(seen.files[`${CWD}/notes/worklog.md`]).toBe(section)
 })
+
+test('a command entry covers a touch when each of its words is in the command, flags and all', async ($, on) => {
+  world(on)
+
+  await start($)
+  await bash($, 'git commit -q -m "Fix it" && git push -q origin touch-log')
+
+  expect((await record($, { ...PUSH, covers: ['git push upstream touch-log'] })).deny).toContain(
+    'No touch matches git push upstream touch-log.',
+  )
+  expect((await record($, { ...PUSH, covers: ['git push origin touch-log'] })).result).toBe('Recorded T1, covering #1.')
+})
