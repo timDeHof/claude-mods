@@ -355,6 +355,26 @@ test('the pane lists each record with what actually ran beside the agent words',
   expect((await touches($)).text).toBe('Touches opened: 1 record · 3 touches · 1 without a record.')
 })
 
+test('export numbers on from the highest Tn in the file, and starts a new work log only after another section', async ($, on) => {
+  const log = '## Work log: 2026-11-13\n\n### T1. Old\n\n- **What:** x.\n\n### T8. Older\n\n- **What:** y.\n'
+  const after = `${log}\n## Follow-up\n\nText.\n`
+  const seen = world(on, { 'src/a.ts': 'one\n', '/home/tim/log.md': log, '/home/tim/after.md': after })
+
+  await start($)
+  await edit($, 'src/a.ts', 'one', 'two')
+  await record($, { title: 'Rename one to two', why: 'Clearer.', covers: ['src/a.ts'] })
+
+  expect((await touches($, 'export ~/log.md')).text).toBe('Appended T9 to /home/tim/log.md.')
+  expect(seen.files['/home/tim/log.md']).toBe(
+    `${log}\n### T9. Rename one to two\n\n- **What:** \`src/a.ts\` (+1 -1).\n- **Why:** Clearer.\n`,
+  )
+
+  expect((await touches($, 'export ~/after.md')).text).toBe('Appended T9 to /home/tim/after.md.')
+  expect(seen.files['/home/tim/after.md']).toBe(
+    `${after}\n## Work log: 2026-11-14\n\nOne change from one session, T9.\n\n### T9. Rename one to two\n\n- **What:** \`src/a.ts\` (+1 -1).\n- **Why:** Clearer.\n`,
+  )
+})
+
 test('export appends the records in the work-log format, and a second export keeps the first', async ($, on) => {
   const seen = world(on, { 'src/a.ts': 'one\n', '/home/tim/log.md': '# Log\n\nEarlier notes.\n' })
 
@@ -390,9 +410,25 @@ test('export appends the records in the work-log format, and a second export kee
 
   expect(seen.files['/home/tim/log.md']).toBe(`# Log\n\nEarlier notes.\n\n${section}`)
 
-  await touches($, 'export ~/log.md')
+  // A second export numbers on from the file's last entry and stays under its work log heading.
+  expect((await touches($, 'export ~/log.md')).text).toBe('Appended T3 to T4 to /home/tim/log.md.')
 
-  expect(seen.files['/home/tim/log.md']).toBe(`# Log\n\nEarlier notes.\n\n${section}\n${section}`)
+  const continued = [
+    '### T3. Rename one to two',
+    '',
+    '- **What:** `src/a.ts` (+1 -1).',
+    '- **Why:** Clearer.',
+    '',
+    '### T4. Push the branch',
+    '',
+    '- **What:** `git push origin touch-log`.',
+    '- **Why:** Tim asked for a PR.',
+    '- **Before:** The branch was local only.',
+    '- **After:** origin/touch-log is at the new commit.',
+    '',
+  ].join('\n')
+
+  expect(seen.files['/home/tim/log.md']).toBe(`# Log\n\nEarlier notes.\n\n${section}\n${continued}`)
 
   // A new file is made, relative to where the session runs.
   expect((await touches($, 'export notes/worklog.md')).text).toBe(`Appended T1 to T2 to ${CWD}/notes/worklog.md.`)

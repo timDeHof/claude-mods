@@ -500,35 +500,50 @@ export const dateOf = (ms: number): string => {
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`
 }
 
-// The records as a work-log section: `### T1. Title` and its bullets.
-export function exportText(log: TouchLog, date: string): string {
+// The highest `### Tn.` entry number in a work log, or 0.
+export const lastEntryIn = (text: string): number =>
+  Math.max(0, ...[...text.matchAll(/^### T(\d+)\./gm)].map(match => Number(match[1])))
+
+// Entries join the file's last section when it is a work log, so one log keeps one heading.
+const endsInWorkLog = (text: string): boolean => /^## Work log\b/.test([...text.matchAll(/^## .*$/gm)].at(-1)?.[0] ?? '')
+
+export const rangeText = (first: number, last: number): string => (first === last ? `T${first}` : `T${first} to T${last}`)
+
+// The records as work-log entries, `### Tn. Title` and its bullets, numbered on
+// from the highest entry in `existing`, the file they will be appended to.
+export function exportText(log: TouchLog, date: string, existing = ''): string {
   const { records } = log
   const byId = new Map(log.touches.map(touch => [touch.id, touch]))
-  const first = records[0]?.id ?? 0
-  const last = records.at(-1)?.id ?? 0
-  const lines = [
-    `## Work log: ${date}`,
-    '',
-    `${records.length === 1 ? 'One change' : `${records.length} changes`} from one session, ${first === last ? `T${first}` : `T${first} to T${last}`}.`,
-  ]
+  const start = lastEntryIn(existing)
+  const blocks: string[] = []
 
-  for (const record of records) {
+  if (!endsInWorkLog(existing)) {
+    const count = records.length === 1 ? 'One change' : `${records.length} changes`
+
+    blocks.push(`## Work log: ${date}\n\n${count} from one session, ${rangeText(start + 1, start + records.length)}.`)
+  }
+
+  records.forEach((record, at) => {
     const touches = record.covers.flatMap(id => byId.get(id) ?? [])
+    const lines = [
+      `### T${start + at + 1}. ${record.title}`,
+      '',
+      `- **What:** ${touches.map(touch => whatOf(touch, log.cwd)).join(', ')}.`,
+      `- **Why:** ${plain(record.why)}`,
+    ]
 
-    lines.push('', `### T${record.id}. ${record.title}`, '')
-    lines.push(`- **What:** ${touches.map(touch => whatOf(touch, log.cwd)).join(', ')}.`)
-    lines.push(`- **Why:** ${plain(record.why)}`)
     if (record.before !== null) lines.push(`- **Before:** ${plain(record.before)}`)
     if (record.after !== null) lines.push(`- **After:** ${plain(record.after)}`)
-  }
+    blocks.push(lines.join('\n'))
+  })
 
   const loose = uncoveredOf(log)
 
   if (loose.length > 0) {
-    lines.push('', `Not written up: ${loose.map(touch => `#${touch.id} ${whatOf(touch, log.cwd)}`).join(', ')}.`)
+    blocks.push(`Not written up: ${loose.map(touch => `#${touch.id} ${whatOf(touch, log.cwd)}`).join(', ')}.`)
   }
 
-  return `${lines.join('\n')}\n`
+  return `${blocks.join('\n\n')}\n`
 }
 
 // `added` after all of `existing`, which is kept byte for byte, with a blank
