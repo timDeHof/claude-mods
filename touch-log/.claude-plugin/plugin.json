@@ -1,6 +1,6 @@
 {
   "name": "touch-log",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Writes up each change the agent makes as What, Why, Before and After, with the diff or command beside it, for /touches to review and append to a work log",
   "types": "./types/index.d.ts",
   "author": {

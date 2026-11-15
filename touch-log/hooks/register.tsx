@@ -12,10 +12,12 @@ import {
   flagText,
   flagged,
   inputOf,
+  lastEntryIn,
   openFileOf,
   outwardOf,
   parseGiven,
   plain,
+  rangeText,
   resolve,
   shownOf,
   toFlagOf,
@@ -105,12 +107,13 @@ async function exportTo($: EngineInterface, asked: string): Promise<string> {
 
   if (existing === undefined) return `Nothing was written: ${path} is not a text file that can be read whole.`
 
-  await $.fs.write(path, appended(existing ?? '', exportText(shown, dateOf(await $.clock.now()))))
+  const before = existing ?? ''
 
-  const first = shown.records[0]?.id
-  const last = shown.records.at(-1)?.id
+  await $.fs.write(path, appended(before, exportText(shown, dateOf(await $.clock.now()), before)))
 
-  return `Appended ${first === last ? `T${first}` : `T${first} to T${last}`} to ${path}.`
+  const start = lastEntryIn(before)
+
+  return `Appended ${rangeText(start + 1, start + shown.records.length)} to ${path}.`
 }
 
 const summaryOf = (shown: TouchLog): string => {
