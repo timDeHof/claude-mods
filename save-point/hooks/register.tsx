@@ -32,8 +32,8 @@ const saves = atom({ plugin: 'save-point', key: 'saves' } as const, EMPTY)
 const isHidden = atom({ plugin: 'save-point', key: 'isHidden' } as const, false)
 
 const USAGE = [
-  '/undo              put back the files of the newest save point',
   '/savepoints        list the save points and open the History panel',
+  '/savepoints undo   put back the files of the newest save point',
   '/savepoints hide   hide the bar',
   '/savepoints show   show the bar',
 ].join('\n')
@@ -279,14 +279,11 @@ const told = new Set<string>()
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await $.command.register({
-      name: 'undo',
-      description: 'Put back the files of the newest save point',
-    })
+    // Not /undo: Claude Code keeps that name for its own /rewind and refuses it.
     await $.command.register({
       name: 'savepoints',
-      description: 'List the save points, or hide or show the bar',
-      argumentHint: '[hide | show]',
+      description: 'List the save points, undo the newest, or hide or show the bar',
+      argumentHint: '[undo | hide | show]',
     })
 
     const project = await $.session.root()
@@ -381,24 +378,24 @@ export const register: Register = on => {
     return ran
   })
 
-  on('command.run', { command: 'undo' }, async ($, e) => {
-    // Undo writes files: the model, a peer session or another plugin may not.
-    if (!PERSON.has(e.origin.kind)) return { text: 'Only the person can undo.' }
-
-    const target = targetOf(await read($, saves))
-
-    if (target === null) return { text: 'Nothing to undo.' }
-
-    return {
-      text: await rewind($, target.id),
-      context: [
-        'The person used /undo: files you changed were put back as they were before. Read a file again before you edit it.',
-      ],
-    }
-  })
-
   on('command.run', { command: 'savepoints' }, async ($, e) => {
     const wanted = e.args.trim().toLowerCase()
+
+    if (wanted === 'undo') {
+      // Undo writes files: the model, a peer session or another plugin may not.
+      if (!PERSON.has(e.origin.kind)) return { text: 'Only the person can undo.' }
+
+      const target = targetOf(await read($, saves))
+
+      if (target === null) return { text: 'Nothing to undo.' }
+
+      return {
+        text: await rewind($, target.id),
+        context: [
+          'The person used /savepoints undo: files you changed were put back as they were before. Read a file again before you edit it.',
+        ],
+      }
+    }
 
     if (wanted === 'hide' || wanted === 'show') {
       await update($, isHidden, () => wanted === 'hide')
