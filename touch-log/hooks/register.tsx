@@ -150,8 +150,9 @@ export const register: Register = on => {
             type: 'array',
             items: { type: 'string' },
             description:
-              'The touches this record covers: their ids (#3) as a turn-end notice names them, ' +
-              'the file paths you changed, or the commands you ran.',
+              'The touches this record covers, by id (#3) as a refusal or turn-end notice lists them. ' +
+              'Without an id, give a file path you changed, or words copied from a command you ran ' +
+              '(a commit sha or other result does not match).',
           },
           before: {
             type: 'string',

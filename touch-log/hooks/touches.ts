@@ -393,7 +393,8 @@ const textOf = (value: unknown): string | null =>
   typeof value === 'string' && value.trim() !== '' ? value.trim() : null
 
 // The touches one entry of `covers` names: an id (`#3` or `3`), a file's
-// path, or what an action ran. Uncovered ones first, else every match.
+// path, or what an action ran: part of it, or words that each appear in it, so
+// an entry may leave out flags. Uncovered ones first, else every match.
 function matchOf(log: TouchLog, entry: string, cwd: string): number[] {
   const id = /^#?(\d+)$/.exec(entry.trim())
 
@@ -401,9 +402,12 @@ function matchOf(log: TouchLog, entry: string, cwd: string): number[] {
 
   const path = resolve(entry.trim(), cwd)
   const wanted = plain(entry)
-  const found = log.touches.filter(touch =>
-    touch.kind === 'file' ? touch.target === path : plain(touch.target) === wanted || plain(touch.target).includes(wanted),
-  )
+  const ran = (target: string) => {
+    const words = new Set(plain(target).split(' '))
+
+    return plain(target).includes(wanted) || wanted.split(' ').every(word => words.has(word))
+  }
+  const found = log.touches.filter(touch => (touch.kind === 'file' ? touch.target === path : ran(touch.target)))
   const open = found.filter(touch => !isCovered(log, touch.id))
 
   return (open.length > 0 ? open : found).map(touch => touch.id)
