@@ -18,6 +18,7 @@ function world(on: On, files: Record<string, string> = {}, stored?: Saves) {
     // Files whose size on disk is not their text's: not text.
     binary: [] as string[],
     toasts: [] as string[],
+    commands: [] as string[],
     opened: [] as unknown[],
     // The bar another plugin draws above the prompt beneath this one.
     beneath: '',
@@ -48,7 +49,12 @@ function world(on: On, files: Record<string, string> = {}, stored?: Saves) {
   // What an earlier session left in the store, when the test names it.
   mock.store(on, stored === undefined ? {} : { [`saves:${CWD}`]: stored })
   on('session.start', ($, e) => ({ cwd: e.cwd }))
-  on('command.register', ($, e) => ({ value: { command: e.name } }))
+  // As Claude Code does: /undo is its own name for /rewind, so a plugin may not take it.
+  on('command.register', ($, e) => {
+    if (e.name === 'undo') throw new Error('"/undo" refused: it is the built-in /rewind')
+    seen.commands.push(e.name)
+    return { value: { command: e.name } }
+  })
   on('session.cwd', () => ({ value: seen.cwd }))
   on('session.root', () => ({ value: CWD }))
   on('turn.start', ($, e) => ({ turnId: e.turnId }))
@@ -226,7 +232,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.press({ key: 'history' })
 
     expect(seen.opened).toEqual([{ id: 'save-point', title: 'History' }])
-    expect((await run($, 'undo')).text).toBe('Nothing to undo.')
+    expect((await run($, 'savepoints', 'undo')).text).toBe('Nothing to undo.')
     await ui.unmount()
   })
 }
@@ -263,7 +269,7 @@ test('the history lists the save points newest first, and rewinds to one', async
   expect(listed.indexOf('Save point 3: third (put back)')).toBe(0)
   expect(listed).toContain('Save point 1: first\n  a.txt')
 
-  const undone = await run($, 'undo')
+  const undone = await run($, 'savepoints', 'undo')
 
   expect(undone.text).toBe('Put it back: a.txt.')
   expect(undone.context?.[0]).toContain('Read a file again')
@@ -336,7 +342,7 @@ test('a copy changed since it was made is not put back', async ($, on) => {
   await edit($, 'a.txt', 'one', 'two')
   seen.files[backupOf(CWD, 1, 1)] = JSON.stringify({ path: `${CWD}/a.txt`, text: 'planted' })
 
-  expect((await run($, 'undo')).text).toBe('Could not put back: a.txt.')
+  expect((await run($, 'savepoints', 'undo')).text).toBe('Could not put back: a.txt.')
   expect(seen.files[`${CWD}/a.txt`]).toBe('two')
 })
 
@@ -348,7 +354,7 @@ test('a file that has become a link elsewhere is not written through', async ($,
   await edit($, 'a.txt', 'one', 'two')
   seen.links.push([`${CWD}/a.txt`, '/elsewhere/rc'])
 
-  expect((await run($, 'undo')).text).toContain('Could not put back: a.txt.')
+  expect((await run($, 'savepoints', 'undo')).text).toContain('Could not put back: a.txt.')
   expect(seen.files['/elsewhere/rc']).toBe('theirs')
 })
 
@@ -360,7 +366,7 @@ test('a file that has become a link to nowhere is not written through', async ($
   delete seen.files[`${CWD}/a.txt`]
   seen.dangling.push(`${CWD}/a.txt`, `${CWD}/new.txt`)
 
-  expect((await run($, 'undo')).text).toContain('Could not put back: a.txt.')
+  expect((await run($, 'savepoints', 'undo')).text).toContain('Could not put back: a.txt.')
   expect(seen.files[`${CWD}/a.txt`]).toBeUndefined()
 
   // Nor is a new file written through one given a save point.
@@ -390,7 +396,7 @@ test('a file is not put back when its folder cannot be read to rule a link out',
   delete seen.files[`${CWD}/a.txt`]
   seen.isUnlistable = true
 
-  expect((await run($, 'undo')).text).toContain('Could not put back: a.txt.')
+  expect((await run($, 'savepoints', 'undo')).text).toContain('Could not put back: a.txt.')
   expect(seen.files[`${CWD}/a.txt`]).toBeUndefined()
 })
 
@@ -438,7 +444,7 @@ test('a file is covered where its path lands, and not when that is outside the p
     'Save Point does not copy /elsewhere/rc: it is outside the project. Undo will not put it back.',
   ])
 
-  await run($, 'undo')
+  await run($, 'savepoints', 'undo')
 
   expect(seen.files[`${CWD}/docs/a.txt`]).toBe('one')
   expect(seen.files['/elsewhere/rc']).toBe('newer')
@@ -466,7 +472,7 @@ test('/savepoints hide and show the bar, and only the person can undo', async ($
   expect(await ui.find({ key: 'undo' })).toBeDefined()
   expect((await run($, 'savepoints', 'what')).text).toContain('/savepoints hide')
 
-  expect((await run($, 'undo', '', 'plugin')).text).toBe('Only the person can undo.')
+  expect((await run($, 'savepoints', 'undo', 'plugin')).text).toBe('Only the person can undo.')
   expect(seen.files[`${CWD}/a.txt`]).toBe('two')
   await ui.unmount()
 })
@@ -525,7 +531,7 @@ test('the copies stay in the project when the session moves elsewhere', async ($
   )
   expect((await run($, 'savepoints')).text).toBe('Save point 1: moved\n  a.txt')
 
-  await run($, 'undo')
+  await run($, 'savepoints', 'undo')
 
   expect(seen.files[`${CWD}/a.txt`]).toBe('one')
   expect(seen.files['/elsewhere/x.txt']).toBe('y')
@@ -548,7 +554,7 @@ test('a file that could not be put back stays to be put back', async ($, on) => 
   seen.files[copy] = JSON.stringify({ path: `${CWD}/b.txt`, text: 'planted' })
 
   expect((await run($, 'savepoints')).text).toContain('Save point 2: second\n  a.txt, b.txt')
-  expect((await run($, 'undo')).text).toBe('Put it back: a.txt.\nCould not put back: b.txt.')
+  expect((await run($, 'savepoints', 'undo')).text).toBe('Put it back: a.txt.\nCould not put back: b.txt.')
   expect(seen.files[`${CWD}/a.txt`]).toBe('two')
   expect(seen.files[`${CWD}/b.txt`]).toBe('dos')
   // The bar says both: what went back, and what is still owed.
@@ -560,7 +566,7 @@ test('a file that could not be put back stays to be put back', async ($, on) => 
 
   seen.files[copy] = made
 
-  expect((await run($, 'undo')).text).toBe('Put it back: b.txt.')
+  expect((await run($, 'savepoints', 'undo')).text).toBe('Put it back: b.txt.')
   expect(seen.files[`${CWD}/b.txt`]).toBe('uno')
   // The first point was not touched by either try.
   expect(seen.files[`${CWD}/a.txt`]).toBe('two')
@@ -688,7 +694,7 @@ test('Try again goes back to the point the rewind was for, not the newest', asyn
   // As it was when the first message was sent, which is what was asked for.
   expect(seen.files[`${CWD}/a.txt`]).toBe('one')
   expect(await ui.find({ type: 'Text', text: '✗ Could not put back' })).toBeUndefined()
-  expect((await run($, 'undo')).text).toBe('Nothing to undo.')
+  expect((await run($, 'savepoints', 'undo')).text).toBe('Nothing to undo.')
   await ui.unmount()
 })
 
@@ -704,7 +710,7 @@ test('a rewind past where a file was created puts back its oldest copy', async (
   await begin($, 'change it again')
   await edit($, 'a.txt', 'twenty', 'thirty')
 
-  expect((await run($, 'undo')).text).toBe('Put it back: a.txt.')
+  expect((await run($, 'savepoints', 'undo')).text).toBe('Put it back: a.txt.')
   expect(seen.files[`${CWD}/a.txt`]).toBe('twenty')
 
   await ui.press({ key: 'rewind-1' })
@@ -715,7 +721,7 @@ test('a rewind past where a file was created puts back its oldest copy', async (
   expect(seen.files[`${CWD}/b.txt`]).toBe('kept')
   expect(seen.toasts.at(-1)).toBe('Save Point left new files in place: a.txt, b.txt')
   expect(await ui.find({ key: 'rewind-2' })).toBeUndefined()
-  expect((await run($, 'undo')).text).toBe('Nothing to undo.')
+  expect((await run($, 'savepoints', 'undo')).text).toBe('Nothing to undo.')
   await ui.unmount()
 })
 
@@ -772,7 +778,7 @@ test('a kept list puts back no file outside the project', async ($, on) => {
   await session($)
 
   expect((await run($, 'savepoints')).text).toBe('Save point 1: earlier\n  a.txt')
-  expect((await run($, 'undo')).text).toBe('Put it back: a.txt.')
+  expect((await run($, 'savepoints', 'undo')).text).toBe('Put it back: a.txt.')
   expect(seen.files[`${CWD}/a.txt`]).toBe('one')
   expect(seen.files['/elsewhere/rc']).toBe('new')
 })
@@ -837,4 +843,12 @@ test('a list is held to the project and to the copies folder', async () => {
   // The names its copies were given are not given again.
   expect(held.points[0]?.copies).toBe(3)
   expect(held.next).toBe(4)
+})
+
+test('no /undo is registered, since Claude Code refuses it as the built-in /rewind', async ($, on) => {
+  const seen = world(on, {})
+
+  await session($)
+
+  expect(seen.commands).toEqual(['savepoints'])
 })
