@@ -57,7 +57,19 @@ function isMutatingApi(rest: readonly string[]): boolean {
   return method === null ? hasFields : method !== 'GET' && method !== 'HEAD'
 }
 
+// gh-post-comment.sh takes its target first: `pr:<n>`, `issue:<n>` or a
+// variable. `--help` and the script's own test, which has the same file name,
+// have none.
+const hasPostTarget = (rest: readonly string[]): boolean => /^(?:pr:|issue:|\$)/.test(rest[0] ?? '')
+
 export const COMMANDS: readonly CommandRule[] = [
+  {
+    words: ['gh-post-comment.sh'],
+    label: 'comments on a GitHub PR or issue and changes its title or state',
+    when: rest => hasPostTarget(rest) && (rest.includes('--title') || rest.includes('--close')),
+  },
+  { words: ['gh-post-comment.sh'], label: 'comments on a GitHub PR or issue', when: hasPostTarget },
+  { words: ['gh-edit-body.sh', 'write'], label: 'edits a GitHub PR, issue or comment' },
   { words: ['git', 'commit'], label: 'commits with git' },
   { words: ['git', 'push'], label: 'pushes with git' },
   { words: ['gh', 'pr', 'create'], label: 'creates a GitHub PR' },
@@ -114,11 +126,56 @@ export const TOOLS: readonly ToolRule[] = [
   },
 ]
 
+// `<<END`, `<<-END` or `<<'END'`. Quotes or a backslash in the end word keep
+// the shell from running anything in the text.
+const HEREDOC = /^<<(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|\\.|[^\s'"\\;&|()<>`])+)/
+
+type Heredoc = { end: string; isQuoted: boolean; isIndented: boolean }
+
+// The commands already read from each text, so one read twice is parsed once.
+type Seen = Map<string, string[][]>
+
+// The commands an unquoted heredoc's text runs, in `$(...)` and backticks.
+function substitutionsOf(text: string, seen: Seen): string[][] {
+  const commands: string[][] = []
+
+  for (let at = 0; at < text.length; at++) {
+    const from = at
+
+    if (text[at] === '\\') at++
+    else if (text[at] === '`') {
+      for (at++; at < text.length && text[at] !== '`'; at++) if (text[at] === '\\') at++
+      commands.push(...commandsOf(text.slice(from + 1, at), false, seen))
+    } else if (text.startsWith('$(', at)) {
+      let depth = 1
+
+      for (at += 2; at < text.length; at++) {
+        if (text[at] === '(') depth++
+        else if (text[at] === ')' && --depth === 0) break
+      }
+      commands.push(...commandsOf(text.slice(from + 2, at), false, seen))
+    }
+  }
+
+  return commands
+}
+
 // The words of each simple command in a shell line, quotes taken off. It
 // splits at unquoted `;`, `&`, `|`, parentheses, backticks, `$(` and new
-// lines, so each part of a chained, piped or substituted command is read.
-export function commandsOf(line: string): string[][] {
+// lines, so each part of a chained, piped or substituted command is read. A
+// heredoc's text is read as commands only when a shell is on the row that
+// opens it or later, in `line` or, with `isShellLater`, after it.
+export function commandsOf(line: string, isShellLater = false, seen: Seen = new Map()): string[][] {
+  const read = seen.get(`${isShellLater} ${line}`)
+
+  if (read !== undefined) return read
+
   const commands: string[][] = []
+  // Each heredoc's text, with where its row's commands start and end.
+  const texts: { text: string; isQuoted: boolean; row: number; next: number }[] = []
+  // The heredocs opened on this row, and where the row's commands start.
+  let heredocs: Heredoc[] = []
+  let row = 0
   let words: string[] = []
   let word = ''
   let hasWord = false
@@ -148,8 +205,35 @@ export function commandsOf(line: string): string[][] {
     } else if (char === '\\' && at + 1 < line.length) {
       word += line[++at]
       hasWord = true
-    } else if (char === '\n') endCommand()
-    else if (/\s/.test(char)) endWord()
+    } else if (line.startsWith('<<', at)) {
+      const [opener = '<<', dash, end] = HEREDOC.exec(line.slice(at)) ?? []
+
+      endWord()
+      if (end !== undefined) {
+        heredocs.push({ end: end.replace(/['"\\]/g, ''), isQuoted: /['"\\]/.test(end), isIndented: dash === '-' })
+      }
+      at += opener.length - 1
+    } else if (char === '\n') {
+      endCommand()
+
+      for (const heredoc of heredocs) {
+        const rows = line.slice(at + 1).split('\n')
+        const last = rows.findIndex(text => (heredoc.isIndented ? text.replace(/^\t+/, '') : text) === heredoc.end)
+
+        // With no end line, what follows is read as commands, so none is missed.
+        if (last === -1) break
+
+        texts.push({
+          text: rows.slice(0, last).join('\n'),
+          isQuoted: heredoc.isQuoted,
+          row,
+          next: commands.length,
+        })
+        at += rows.slice(0, last + 1).join('\n').length + 1
+      }
+      heredocs = []
+      row = commands.length
+    } else if (/\s/.test(char)) endWord()
     else if (';&|()`'.includes(char)) endCommand()
     else if (char === '$' && line[at + 1] === '(') {
       endCommand()
@@ -161,6 +245,22 @@ export function commandsOf(line: string): string[][] {
   }
   endCommand()
 
+  // Last first, so the commands after each text are known, and adding its
+  // commands moves none still to be added.
+  for (const { text, isQuoted, row, next } of texts.reverse()) {
+    const isLater = isShellLater || commands.slice(next).some(namesShell)
+    const isRun = isLater || commands.slice(row, next).some(namesShell)
+
+    const run = isRun ? commandsOf(text, isLater, seen) : []
+    // Both reads reach a nested heredoc. Keeping its commands twice would
+    // double the list at every level.
+    const found = new Set(run)
+    const substituted = isQuoted ? [] : substitutionsOf(text, seen).filter(words => !found.has(words))
+
+    commands.splice(next, 0, ...run, ...substituted)
+  }
+  seen.set(`${isShellLater} ${line}`, commands)
+
   return commands
 }
 
@@ -169,17 +269,34 @@ const WRAPPERS = new Set(['sudo', 'env', 'command', 'nohup', 'time', 'exec', 'xa
 const VALUED = new Set(['-C', '-c', '--git-dir', '--work-tree', '-R', '--repo'])
 const SHELLS = new Set(['sh', 'bash', 'zsh'])
 
+const namesShell = (words: readonly string[]): boolean => words.some(word => SHELLS.has(word.split('/').pop() ?? ''))
+
+// The variables a shell line has set so far, by name.
+type Variables = ReadonlyMap<string, string>
+
+// The value of a word that is only `$NAME` or `${NAME}`, else the word.
+function valueOf(word: string, variables: Variables): string {
+  const named = /^\$(?:(\w+)|\{(\w+)\})$/.exec(word)
+
+  return variables.get(named?.[1] ?? named?.[2] ?? '') ?? word
+}
+
 // What the command does when a rule in COMMANDS matches it, else null.
-function ruleOf(words: readonly string[]): string | null {
+function ruleOf(words: readonly string[], variables: Variables): string | null {
   let at = 0
 
   while (at < words.length && (/^\w+=/.test(words[at] ?? '') || WRAPPERS.has(words[at] ?? ''))) at++
 
-  const program = (words[at] ?? '').split('/').pop() ?? ''
+  // Only the program is looked up. `T=$(...)` splits at `$(`, so a target's
+  // value can be missing.
+  const program = valueOf(words[at] ?? '', variables).split('/').pop() ?? ''
   const args = words.slice(at + 1)
 
   // `bash -c '...'` runs the quoted line.
   if (SHELLS.has(program) && args[0] === '-c' && args[1] !== undefined) return bashLabelOf(args[1])
+
+  // `bash script.sh ...` runs the script.
+  if (SHELLS.has(program) && valueOf(args[0] ?? '', variables).endsWith('.sh')) return ruleOf(args, variables)
 
   const bare: string[] = [program]
 
@@ -203,9 +320,21 @@ function ruleOf(words: readonly string[]): string | null {
 
 // What a shell line does outward, its parts' labels joined, else null.
 export function bashLabelOf(line: string): string | null {
-  const labels = [...new Set(commandsOf(line).map(ruleOf).filter(label => label !== null))]
+  const variables = new Map<string, string>()
+  const labels = new Set<string>()
 
-  return labels.length > 0 ? labels.join(', ') : null
+  for (const words of commandsOf(line)) {
+    // A variable set in front of a command is set for that command alone.
+    if (words.every(word => /^\w+=/.test(word))) {
+      for (const word of words) variables.set(word.slice(0, word.indexOf('=')), word.slice(word.indexOf('=') + 1))
+    }
+
+    const label = ruleOf(words, variables)
+
+    if (label !== null) labels.add(label)
+  }
+
+  return labels.size > 0 ? [...labels].join(', ') : null
 }
 
 // What a tool call does outward, else null: a read is not a touch.
