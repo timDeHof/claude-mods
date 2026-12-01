@@ -20,10 +20,39 @@ function world(on: On, files: Record<string, string> = {}) {
     reads: [] as string[],
     toasts: [] as string[],
     offered: [] as { name: string; isDeferred: boolean | undefined }[],
+    sessionId: 'session-1',
+    now: NOW,
+    // What the plugin's store holds, as JSON, and whether it can be used.
+    store: new Map<string, string>(),
+    isReadable: true,
+    isWritable: true,
+    // Runs as the store is read, and the read waits for it.
+    onRead: async () => {},
   }
 
+  on('store.keys', () => ({ value: [...seen.store.keys()] }))
+  on('store.get', async ($, e) => {
+    await seen.onRead()
+    if (!seen.isReadable) throw new Error('the store cannot be read')
+
+    const text = seen.store.get(e.key)
+
+    return { value: text === undefined ? undefined : JSON.parse(text) }
+  })
+  on('store.set', ($, e) => {
+    if (!seen.isWritable) throw new Error('the store is full')
+    seen.store.set(e.key, JSON.stringify(e.value))
+
+    return { value: undefined }
+  })
+  on('store.delete', ($, e) => {
+    seen.store.delete(e.key)
+
+    return { value: undefined }
+  })
   on('session.start', ($, e) => ({ cwd: e.cwd }))
-  on('session.id', () => ({ value: 'session-1' }))
+  on('session.end', ($, e) => ({ sessionId: e.sessionId }))
+  on('session.id', () => ({ value: seen.sessionId }))
   on('session.cwd', () => ({ value: CWD }))
   on('command.register', ($, e) => ({ value: { command: e.name } }))
   on('tool.register', ($, e) => {
@@ -31,7 +60,7 @@ function world(on: On, files: Record<string, string> = {}) {
 
     return { value: { tool: `mcp__touch-log__${e.name}` } }
   })
-  on('clock.now', () => ({ value: NOW }))
+  on('clock.now', () => ({ value: seen.now }))
   on('env.get', () => ({ value: '/home/tim' }))
   on('fs.stat', ($, e) => {
     const text = seen.files[e.path]
@@ -709,4 +738,337 @@ test('a command entry covers a touch when each of its words is in the command, f
     'No touch matches git push upstream touch-log.',
   )
   expect((await record($, { ...PUSH, covers: ['git push origin touch-log'] })).result).toBe('Recorded T1, covering #1.')
+})
+
+type Seen = ReturnType<typeof world>
+
+// Starts `id` as a new process would: with no log of its own in memory. The
+// test's memory outlives a process, so another session starts in between.
+const restart = async ($: Engine, seen: Seen, id: string) => {
+  seen.sessionId = `not ${id}`
+  await start($)
+  seen.sessionId = id
+  await start($)
+}
+const summary = async ($: Engine) => (await touches($)).text
+const LOAD_WARNING =
+  'Touch Log could not load the log saved for this session, so nothing new is saved. Run /touches export <path> before you restart.'
+const SAVE_WARNING = 'Touch Log could not save the log. Run /touches export <path> before you restart.'
+
+test('a session that starts again has its touches and records back, and numbers on from them', async ($, on) => {
+  const seen = world(on)
+
+  await start($)
+  await bash($, 'git push')
+  await record($, { ...PUSH, covers: ['#1'] })
+
+  seen.sessionId = 'session-2'
+  await start($)
+  expect(await summary($)).toBe('Touches opened: 0 records · 0 touches · 0 without a record.')
+
+  await restart($, seen, 'session-1')
+  expect(await summary($)).toBe('Touches opened: 1 record · 1 touch · 0 without a record.')
+
+  await bash($, 'git push origin touch-log')
+  expect((await record($, { ...PUSH, covers: ['#2'] })).result).toBe('Recorded T2, covering #2.')
+})
+
+test('/clear starts an empty log, and each session keeps its own saved one', async ($, on) => {
+  const seen = world(on)
+
+  await start($)
+  await bash($, 'git push')
+  await $.session.end({ reason: 'clear', sessionId: 'session-1', resume: { id: 'session-1' } })
+  seen.sessionId = 'session-2'
+  expect(await summary($)).toContain('0 touches')
+
+  await bash($, 'git push')
+  await bash($, 'git push origin touch-log')
+
+  await restart($, seen, 'session-1')
+  expect(await summary($)).toContain('1 touch ·')
+
+  await restart($, seen, 'session-2')
+  expect(await summary($)).toContain('2 touches')
+})
+
+test('a session switched to with no start does not have its saved log replaced', async ($, on) => {
+  const seen = world(on)
+
+  await start($)
+  await bash($, 'git push')
+  await bash($, 'git push origin touch-log')
+  seen.sessionId = 'session-2'
+  await start($)
+  await bash($, 'git push')
+
+  // A resume inside the process: another id, and no session.start.
+  seen.sessionId = 'session-1'
+  await bash($, 'git push')
+
+  await restart($, seen, 'session-1')
+  expect(await summary($)).toContain('2 touches')
+})
+
+test('a failed save warns once until a save works, and the touch and its record are still kept', async ($, on) => {
+  const seen = world(on)
+
+  await start($)
+  seen.isWritable = false
+  await bash($, 'git push')
+  expect((await record($, { ...PUSH, covers: ['#1'] })).result).toBe('Recorded T1, covering #1.')
+  expect(seen.toasts).toEqual([SAVE_WARNING])
+
+  seen.isWritable = true
+  await bash($, 'git push')
+  seen.isWritable = false
+  await bash($, 'git push')
+  expect(seen.toasts).toEqual([SAVE_WARNING, SAVE_WARNING])
+  expect(await summary($)).toContain('1 record · 3 touches')
+})
+
+const SESSIONS = Array.from({ length: 21 }, (_, at) => `session-${at + 1}`)
+// The sessions whose log is in the store, told apart by the branch each pushed.
+const heldOf = (seen: Seen) =>
+  SESSIONS.filter(id => [...seen.store.values()].some(text => text.includes(`"git push origin ${id}"`)))
+
+test('the 20 logs saved last are kept, and nothing else in the store is removed', async ($, on) => {
+  const seen = world(on)
+  const push = async (id: string) => {
+    seen.sessionId = id
+    seen.now++
+    await start($)
+    await bash($, `git push origin ${id}`)
+  }
+
+  seen.store.set('other', '1')
+  for (const id of SESSIONS.slice(0, 20)) await push(id)
+  // The oldest session saves again, so session-2 is the one saved longest ago.
+  await push('session-1')
+  await push('session-21')
+
+  expect(heldOf(seen)).toEqual(SESSIONS.filter(id => id !== 'session-2'))
+  expect(seen.store.get('other')).toBe('1')
+})
+
+test("a session's own log is not removed when it starts, however long ago it was saved", async ($, on) => {
+  const seen = world(on)
+
+  await start($)
+  for (const id of SESSIONS) {
+    // A /clear goes on under another id with no session.start, which removes logs.
+    if (id !== 'session-1') await $.session.end({ reason: 'clear', sessionId: seen.sessionId, resume: { id: seen.sessionId } })
+    seen.sessionId = id
+    seen.now++
+    await bash($, `git push origin ${id}`)
+  }
+  expect(heldOf(seen)).toEqual(SESSIONS)
+
+  seen.sessionId = 'session-1'
+  await start($)
+
+  expect(heldOf(seen)).toEqual(SESSIONS.filter(id => id !== 'session-2'))
+})
+
+test("a saved log that is damaged or another session's is not loaded or written over, and warns", async ($, on) => {
+  const seen = world(on)
+  const damages: ((text: string) => string)[] = [
+    () => 'null',
+    () => '"text"',
+    () => '[]',
+    () => '{}',
+    text => text.replaceAll('"session-1"', '"session-9"'),
+    text => text.replaceAll('"id":1', '"id":"1"'),
+    text => text.replace('"kind":"action"', '"kind":"other"'),
+    text => text.replace('"target":"git push"', '"target":1'),
+    text => text.replace('"isFlagged":false', '"isFlagged":0'),
+    text => text.replace('"added":1', '"added":"1"'),
+    text => text.replace('"lines":[', '"lines":[1,'),
+    text => text.replace('"isOutOfDate":false', '"isOutOfDate":0'),
+    text => text.replace('"touches":[', '"touches":[null,'),
+    text => text.replace('"records":[', '"records":[null,'),
+    text => text.replace('"why":"', '"why":1,"was":"'),
+    text => text.replace(`"before":"`, '"before":1,"was":"'),
+    text => text.replace('"covers":[1,2]', '"covers":["1",2]'),
+  ]
+
+  for (const [at, damage] of damages.entries()) {
+    seen.store.clear()
+    await restart($, seen, 'session-1')
+    await $.tool.call({ tool: 'Write', file_path: `${CWD}/new-${at}.md`, content: 'a\n' })
+    await bash($, 'git push')
+    await record($, { ...PUSH, covers: ['#1', '#2'] })
+    expect(seen.store.size).toBe(1)
+
+    const [key = '', text = ''] = [...seen.store][0] ?? []
+    const damaged = damage(text)
+
+    expect(damaged).not.toBe(text)
+    seen.store.set(key, damaged)
+    seen.toasts.length = 0
+
+    await restart($, seen, 'session-1')
+    expect([at, await summary($)]).toEqual([at, 'Touches opened: 0 records · 0 touches · 0 without a record.'])
+    expect([at, seen.toasts]).toEqual([at, [LOAD_WARNING]])
+
+    await bash($, 'git push')
+    expect([at, seen.store.get(key)]).toEqual([at, damaged])
+  }
+})
+
+test('a saved log that could not be read is not written over, after a reload too', async ($, on) => {
+  const seen = world(on)
+
+  await start($)
+  await bash($, 'git push')
+  await bash($, 'git push origin touch-log')
+
+  // The other session has no log, so only session-1's start needs the store.
+  seen.sessionId = 'session-2'
+  await start($)
+  seen.isReadable = false
+  seen.sessionId = 'session-1'
+  await start($)
+  await bash($, 'gh pr create')
+  expect(seen.toasts).toEqual([LOAD_WARNING])
+
+  // A reload starts the session again, and the store can be read now.
+  seen.isReadable = true
+  await start($)
+  await bash($, 'gh pr merge 1')
+  expect(await summary($)).toContain('0 records · 2 touches')
+
+  await restart($, seen, 'session-1')
+  await bash($, 'gh pr ready 1')
+  expect((await textsOf($)).texts).toContain('git push origin touch-log')
+})
+
+test('a touch made while the saved log is read is kept with it', async ($, on) => {
+  const seen = world(on)
+
+  await start($)
+  await bash($, 'git push')
+  seen.sessionId = 'session-2'
+  await start($)
+
+  // Made once the start is reading the store. The read does not wait for the
+  // whole call, which may wait for the start, only long enough for it to be made.
+  let pushing: Promise<unknown> | undefined
+
+  seen.onRead = async () => {
+    pushing ??= bash($, 'git push origin touch-log')
+    for (let one = 0; one < 1000; one++) await Promise.resolve()
+  }
+  seen.sessionId = 'session-1'
+  await start($)
+  expect(pushing).toBeDefined()
+  await pushing
+
+  expect(await summary($)).toContain('2 touches')
+})
+
+test('a touch made before the session starts does not replace its saved log', async ($, on) => {
+  const seen = world(on)
+  const saved = JSON.stringify({ savedAt: NOW, log: { sessionId: 'session-1', cwd: CWD, touches: [], records: [] } })
+
+  seen.store.set('log:session-1', saved)
+  await bash($, 'git push')
+  await start($)
+
+  expect(seen.store.get('log:session-1')).toBe(saved)
+  expect(seen.toasts).toEqual([LOAD_WARNING])
+  expect(await summary($)).toContain('1 touch ·')
+})
+
+test('a /clear after the saved log could not be loaded saves the new session', async ($, on) => {
+  const seen = world(on)
+
+  seen.store.set('log:session-1', 'null')
+  await start($)
+  expect(seen.toasts).toEqual([LOAD_WARNING])
+
+  await $.session.end({ reason: 'clear', sessionId: 'session-1', resume: { id: 'session-1' } })
+  seen.sessionId = 'session-2'
+  await bash($, 'git push')
+
+  await restart($, seen, 'session-2')
+  expect(await summary($)).toContain('1 touch ·')
+  expect(seen.store.get('log:session-1')).toBe('null')
+})
+
+test('a reload keeps the touches a failed save left out of the saved log', async ($, on) => {
+  const seen = world(on)
+
+  await start($)
+  await bash($, 'git push')
+  seen.isWritable = false
+  await bash($, 'git push origin touch-log')
+  await start($)
+
+  expect(await summary($)).toContain('2 touches')
+})
+
+test('every kind of touch and record comes back as it was', async ($, on) => {
+  const seen = world(on, { 'a.txt': 'one\n', 'big.txt': `one${'x'.repeat(1_000_001)}`, 'b.txt': 'one\n' })
+
+  await start($)
+  await edit($, 'a.txt', 'one', 'two')
+  await edit($, 'big.txt', 'one', 'two')
+  await record($, { title: 'Files only, with no before or after', why: 'y', covers: ['#1', '#2'] })
+  await bash($, 'git push')
+  await record($, { ...PUSH, covers: ['#3'] })
+  await $.tool.call({ tool: 'mcp__claude_ai_Slack__slack_send_message', channel_id: 'C1', message: 'PR is up' })
+  await edit($, 'b.txt', 'one', 'two')
+  expect((await stop($)).block).toContain('#4')
+
+  const before = await textsOf($)
+
+  expect(before.texts).toContain('not diffed')
+  expect(before.texts[0]).toBe('2 records · 5 touches · 2 without a record')
+
+  await restart($, seen, 'session-1')
+
+  expect(await textsOf($)).toEqual(before)
+  // The turn-end check already asked about these.
+  expect((await stop($)).block).toBeUndefined()
+  expect(seen.toasts).not.toContain(LOAD_WARNING)
+})
+
+test('a change after a restart keeps the saved diff, marked out of date wherever it is counted', async ($, on) => {
+  const seen = world(on, { 'a.txt': 'one\n' })
+
+  await start($)
+  await edit($, 'a.txt', 'one', 'two')
+  await restart($, seen, 'session-1')
+  expect((await textsOf($)).texts).toContain('+1 -1')
+
+  // The copy from before the first change went with the process.
+  await edit($, 'a.txt', 'two', 'three')
+
+  const shown = await textsOf($)
+
+  expect(shown.texts).toContain('+1 -1, out of date')
+  expect(shown.codes).toEqual(['@@ -1,1 +1,1 @@\n-one\n+two'])
+
+  await restart($, seen, 'session-1')
+  expect(await textsOf($)).toEqual(shown)
+  expect((await stop($)).block).toContain('- #1 Edit a.txt +1 -1, out of date')
+
+  await record($, { title: 'Change one to three', why: 'y', covers: ['#1'] })
+  await touches($, 'export ~/log.md')
+  expect(seen.files['/home/tim/log.md']).toContain('`a.txt` (+1 -1, out of date)')
+})
+
+test('a diff is out of date while the file is too large to diff, and not once it can be diffed', async ($, on) => {
+  world(on, { 'a.txt': 'one\n' })
+
+  const write = (content: string) => $.tool.call({ tool: 'Write', file_path: `${CWD}/a.txt`, content })
+
+  await start($)
+  await edit($, 'a.txt', 'one', 'two')
+  await write('x'.repeat(1_000_001))
+  expect((await textsOf($)).texts).toContain('+1 -1, out of date')
+
+  await write('three\nfour\n')
+  expect((await textsOf($)).texts).toContain('+2 -1')
 })

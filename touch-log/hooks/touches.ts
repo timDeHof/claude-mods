@@ -471,7 +471,7 @@ export function diffOf(before: string | null, after: string): FileDiff {
     lines.push(...hunk.map(([op, line]) => `${op}${line}`))
   }
 
-  return { added, removed, lines: lines.slice(0, MOST_LINES), cut: Math.max(0, lines.length - MOST_LINES) }
+  return { added, removed, lines: lines.slice(0, MOST_LINES), cut: Math.max(0, lines.length - MOST_LINES), isOutOfDate: false }
 }
 
 // ---------------------------------------------------------------------------
@@ -492,9 +492,12 @@ export function withTouch(log: TouchLog, touch: Omit<Touch, 'id' | 'isFlagged'>)
   return { log: { ...log, touches: [...log.touches, { ...touch, id, isFlagged: false }] }, id }
 }
 
+// Null: the file could not be diffed, so a diff it already has is kept.
 export const withDiff = (log: TouchLog, id: number, diff: FileDiff | null): TouchLog => ({
   ...log,
-  touches: log.touches.map(touch => (touch.id === id ? { ...touch, diff } : touch)),
+  touches: log.touches.map(touch =>
+    touch.id === id ? { ...touch, diff: diff ?? (touch.diff && { ...touch.diff, isOutOfDate: true }) } : touch,
+  ),
 })
 
 const INPUT_LIMIT = 300
@@ -509,12 +512,13 @@ export function inputOf(input: Record<string, unknown>): string {
 
 // A touch as one line: its id, its tool and what ran or which file.
 export function touchLine(touch: Touch, cwd: string): string {
-  if (touch.kind === 'file') return `#${touch.id} ${touch.tool} ${shownOf(touch.target, cwd)}${countsOf(touch)}`
+  if (touch.kind === 'file') return `#${touch.id} ${touch.tool} ${shownOf(touch.target, cwd)}${touch.diff === null ? '' : ` ${countsOf(touch.diff)}`}`
 
   return `#${touch.id} ${touch.tool} ${plain(touch.target)} (${touch.label})`
 }
 
-const countsOf = (touch: Touch): string => (touch.diff === null ? '' : ` +${touch.diff.added} -${touch.diff.removed}`)
+export const countsOf = (diff: FileDiff): string =>
+  `+${diff.added} -${diff.removed}${diff.isOutOfDate ? ', out of date' : ''}`
 
 type Given = { title: string; why: string; before: string | null; after: string | null; covers: number[] }
 
@@ -589,6 +593,61 @@ export function withRecord(log: TouchLog, given: Given): { log: TouchLog; record
 }
 
 // ---------------------------------------------------------------------------
+// The saved logs: one for each session in `$.store`, as `{ savedAt, log }`.
+
+// The most logs kept, a place for the session's own included.
+export const MOST_LOGS = 20
+
+export const keyOf = (sessionId: string): string => `log:${sessionId}`
+
+type Fields = Readonly<Record<string, unknown>>
+
+const isFields = (value: unknown): value is Fields => typeof value === 'object' && value !== null
+const areTexts = (...values: unknown[]): boolean => values.every(value => typeof value === 'string')
+const areNumbers = (...values: unknown[]): boolean => values.every(value => typeof value === 'number')
+const isListOf = (value: unknown, isOne: (one: Fields) => boolean): boolean =>
+  Array.isArray(value) && value.every(one => isFields(one) && isOne(one))
+
+const isDiff = (diff: unknown): boolean =>
+  diff === null ||
+  (isFields(diff) &&
+    areNumbers(diff.added, diff.removed, diff.cut) &&
+    Array.isArray(diff.lines) &&
+    areTexts(...diff.lines) &&
+    typeof diff.isOutOfDate === 'boolean')
+
+const isTouch = (one: Fields): boolean =>
+  areNumbers(one.id) &&
+  (one.kind === 'file' || one.kind === 'action') &&
+  areTexts(one.tool, one.target, one.label, one.input) &&
+  isDiff(one.diff) &&
+  typeof one.isFlagged === 'boolean'
+
+const isRecord = (one: Fields): boolean =>
+  areNumbers(one.id) &&
+  areTexts(one.title, one.why) &&
+  [one.before, one.after].every(text => text === null || typeof text === 'string') &&
+  Array.isArray(one.covers) &&
+  areNumbers(...one.covers)
+
+// The log `saved` holds for the session, or null when it holds anything else.
+export function logIn(saved: unknown, sessionId: string): TouchLog | null {
+  const log = isFields(saved) ? saved.log : null
+
+  return isFields(log) &&
+    log.sessionId === sessionId &&
+    areTexts(log.cwd) &&
+    isListOf(log.touches, isTouch) &&
+    isListOf(log.records, isRecord)
+    ? (log as unknown as TouchLog)
+    : null
+}
+
+// When `saved` was saved. One that does not say counts as the oldest.
+export const savedAtOf = (saved: unknown): number =>
+  isFields(saved) && typeof saved.savedAt === 'number' ? saved.savedAt : 0
+
+// ---------------------------------------------------------------------------
 // The turn-end check.
 
 // The touches the check asks about now: uncovered, and not asked about yet.
@@ -623,7 +682,7 @@ function whatOf(touch: Touch, cwd: string): string {
 
   const shown = code(shownOf(touch.target, cwd))
 
-  return touch.diff === null ? `${shown} (not diffed)` : `${shown} (+${touch.diff.added} -${touch.diff.removed})`
+  return touch.diff === null ? `${shown} (not diffed)` : `${shown} (${countsOf(touch.diff)})`
 }
 
 export const dateOf = (ms: number): string => {

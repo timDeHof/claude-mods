@@ -3,8 +3,10 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Touch, TouchLog } from '../types'
 import {
+  MOST_LOGS,
   RECORD_TOOL,
   appended,
+  countsOf,
   dateOf,
   diffOf,
   emptyLog,
@@ -12,13 +14,16 @@ import {
   flagText,
   flagged,
   inputOf,
+  keyOf,
   lastEntryIn,
+  logIn,
   openFileOf,
   outwardOf,
   parseGiven,
   plain,
   rangeText,
   resolve,
+  savedAtOf,
   shownOf,
   toFlagOf,
   touchLine,
@@ -55,7 +60,50 @@ function inTurn<T>(work: () => Promise<T>): Promise<T> {
   return run
 }
 
-const save = ($: EngineInterface, change: (last: TouchLog) => TouchLog) => update($, log, change)
+// Whether the log is saved as it changes. Off until the session's start has
+// looked for a saved one, so a log that was not loaded is never written over.
+let isSaving = false
+// Whether the person has been told that saving fails, since it last worked.
+let isWarned = false
+
+// `$.state` ends with the process, so each change is saved to the store too.
+async function save($: EngineInterface, change: (last: TouchLog) => TouchLog): Promise<TouchLog> {
+  const sessionId = isSaving ? await $.session.id() : ''
+
+  // The log keeps the session it has: the process can go on under another one
+  // with no start, and that one's saved log is not this one. After a /clear
+  // the log has none, and its first change names it.
+  const saved = await update($, log, last => {
+    const next = change(last)
+
+    return next.sessionId === '' ? { ...next, sessionId } : next
+  })
+
+  if (!isSaving) return saved
+
+  try {
+    await $.store.set(keyOf(saved.sessionId), { savedAt: await $.clock.now(), log: saved })
+    isWarned = false
+  } catch {
+    if (!isWarned) $.ui.toast('Touch Log could not save the log. Run /touches export <path> before you restart.')
+    isWarned = true
+  }
+
+  return saved
+}
+
+// Removes the logs saved longest ago, and never the session's own.
+async function dropOldLogs($: EngineInterface, sessionId: string): Promise<void> {
+  const others: { key: string; savedAt: number }[] = []
+
+  for (const key of await $.store.keys()) {
+    if (!key.startsWith(keyOf('')) || key === keyOf(sessionId)) continue
+    others.push({ key, savedAt: savedAtOf(await $.store.get(key)) })
+  }
+  others.sort((one, other) => other.savedAt - one.savedAt)
+
+  for (const { key } of others.slice(MOST_LOGS - 1)) await $.store.delete(key)
+}
 
 const sizeOf = (text: string): number => new TextEncoder().encode(text).length
 
@@ -169,14 +217,43 @@ export const register: Register = on => {
     })
 
     // A reload starts the session again under the same id and keeps the log.
-    // Another id is another session, which starts a new one.
+    // Another id is another session, or a new process: its log is the one
+    // saved for it, or a new one.
     const sessionId = await $.session.id()
-    const last = await read($, log)
 
-    if (last.sessionId !== sessionId) {
-      await save($, () => (last.sessionId === '' ? { ...last, sessionId, cwd: e.cwd } : emptyLog(sessionId, e.cwd)))
-      await update($, snapshots, () => ({}))
-    }
+    await inTurn(async () => {
+      const last = await read($, log)
+
+      isSaving = last.sessionId === sessionId
+
+      if (!isSaving) {
+        // Undefined: none is saved. Null: one is there, or may be, but is not
+        // one this session can use.
+        const found = await $.store.get(keyOf(sessionId)).then(
+          saved => (saved === undefined ? undefined : logIn(saved, sessionId)),
+          () => null,
+        )
+        // Touches made while the saved log could not be loaded. They are kept,
+        // and not merged with it.
+        const isHeld = last.sessionId === '' && last.touches.length > 0
+        const held = isHeld ? last : (found ?? emptyLog('', ''))
+
+        isSaving = found === undefined || (found !== null && !isHeld)
+        // With no session, a reload looks for the saved log again.
+        await update($, log, () => ({ ...held, sessionId: isSaving ? sessionId : '', cwd: e.cwd }))
+        await update($, snapshots, () => ({}))
+
+        if (!isSaving) {
+          $.ui.toast(
+            'Touch Log could not load the log saved for this session, so nothing new is saved. Run /touches export <path> before you restart.',
+          )
+        }
+      }
+    })
+
+    // A log that could not be removed only takes room. If the store fills up,
+    // the next save warns.
+    await dropOldLogs($, sessionId).catch(() => undefined)
 
     return next(e)
   })
@@ -186,8 +263,10 @@ export const register: Register = on => {
     const ended = await next(e)
 
     await inTurn(async () => {
-      await save($, last => emptyLog('', last.cwd))
+      // Not saved: the ended session keeps its saved log.
+      await update($, log, last => emptyLog('', last.cwd))
       await update($, snapshots, () => ({}))
+      isSaving = true
     })
 
     return ended
@@ -357,7 +436,7 @@ export const register: Register = on => {
               ? touch.label
               : touch.diff === null
                 ? 'not diffed'
-                : `+${touch.diff.added} -${touch.diff.removed}`}
+                : countsOf(touch.diff)}
           </Text>
         </Box>
         {touch.input !== '' && <Text dimColor>{touch.input}</Text>}
