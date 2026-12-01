@@ -164,6 +164,270 @@ test('reviewing a PR, creating a release and reopening an issue are touches, rel
   expect(outwardOf('Bash', { command: 'gh release list' })).toBeNull()
 })
 
+test('gh-post-comment.sh and gh-edit-body.sh write are touches run by path, in a heredoc or with bash', () => {
+  const comments = 'comments on a GitHub PR or issue'
+  const commentsAndChanges = 'comments on a GitHub PR or issue and changes its title or state'
+  const edits = 'edits a GitHub PR, issue or comment'
+  const touches: [string, string][] = [
+    ['/Users/me/home/scripts/gh-post-comment.sh pr:12 note.md --repo o/r; echo "exit=$?"', comments],
+    ['scripts/gh-post-comment.sh "$TARGET" note.md', comments],
+    ["bash <<'B'\nset -eu\nscripts/gh-post-comment.sh issue:4 $F --repo $R\nB", comments],
+    ['bash scripts/gh-post-comment.sh pr:12 note.md', comments],
+    ['scripts/gh-post-comment.sh issue:4 note.md --repo o/r --close completed', commentsAndChanges],
+    ['scripts/gh-post-comment.sh issue:4 note.md --title "New title"', commentsAndChanges],
+    ['/Users/me/home/scripts/gh-edit-body.sh write pr:12 body.md --repo o/r', edits],
+    ['bash scripts/gh-edit-body.sh write comment:7 body.md', edits],
+  ]
+
+  expect(touches.map(([command]) => [command, outwardOf('Bash', { command })])).toEqual(touches)
+})
+
+test('gh-edit-body.sh fetch, and help, reads and tests of the posting scripts, are not touches', () => {
+  const reads = [
+    '/Users/me/home/scripts/gh-edit-body.sh fetch pr:12 body.md --repo o/r',
+    'bash scripts/gh-edit-body.sh fetch pr:12 write',
+    'scripts/gh-post-comment.sh --help',
+    'sed -n 1,30p scripts/gh-post-comment.sh',
+    // Home's tests of the two scripts have the same file names.
+    'bash scripts/tests/gh-post-comment.sh > out.log 2>&1',
+    'scripts/tests/gh-edit-body.sh',
+  ]
+
+  expect(reads.filter(command => outwardOf('Bash', { command }) !== null)).toEqual([])
+})
+
+test('a script run through a variable set earlier in the same command is a touch', () => {
+  const comments = 'comments on a GitHub PR or issue'
+  const edits = 'edits a GitHub PR, issue or comment'
+  const touches: [string, string][] = [
+    ['R=o/r; G=/Users/me/home/scripts/gh-post-comment.sh; $G issue:3447 note.md --repo $R || rc=$?', comments],
+    ['G="$HOME/scripts/gh-post-comment.sh" && "${G}" pr:12 note.md', comments],
+    ['E=/Users/me/home/scripts/gh-edit-body.sh\n$E fetch pr:12 body.md && $E write pr:12 body.md', edits],
+    ["bash <<'B'\nR=o/r E=scripts/gh-edit-body.sh\n$E write pr:12 body.md --repo $R\nB", edits],
+    ['E=scripts/gh-edit-body.sh; bash "$E" write comment:7 body.md', edits],
+  ]
+
+  expect(touches.map(([command]) => [command, outwardOf('Bash', { command })])).toEqual(touches)
+})
+
+test('a variable that runs a fetch, or does not hold the script when it runs, is not a touch', () => {
+  const reads = [
+    'E=/Users/me/home/scripts/gh-edit-body.sh; $E fetch pr:12 body.md',
+    'E=scripts/gh-edit-body.sh; bash "$E" fetch pr:12 write',
+    '$G issue:4 note.md',
+    '$G issue:4 note.md; G=scripts/gh-post-comment.sh',
+    'G=scripts/gh-post-comment.sh; G=cat; $G issue:4 note.md',
+    // Set for `true` alone.
+    'G=scripts/gh-post-comment.sh true; $G issue:4 note.md',
+    'G=scripts/gh-post-comment.sh; echo $G issue:4 note.md',
+    'T=scripts/tests/gh-post-comment.sh; bash $T > out.log 2>&1',
+  ]
+
+  expect(reads.filter(command => outwardOf('Bash', { command }) !== null)).toEqual([])
+})
+
+const PUSHES = 'pushes with git'
+// Heredoc text whose apostrophe is not a quote.
+const NOTE = "cat > note.md <<'EOF'\nthe city's name\nEOF\n"
+
+test('a command after heredoc text with an apostrophe is a touch', () => {
+  const touches: [string, string][] = [
+    [`${NOTE}git push`, PUSHES],
+    [
+      `E=scripts/gh-edit-body.sh; $E fetch pr:12 note.md && ${NOTE}$E write pr:12 note.md; echo "exit $?"`,
+      'edits a GitHub PR, issue or comment',
+    ],
+    ["cat > note.md <<EOF\nthe city's name\nEOF\ngit push", PUSHES],
+    ["cat > note.md <<-'END OF NOTE'\n\tthe city's name\n\tEND OF NOTE\ngit push", PUSHES],
+    ["cat <<'A' <<\"B\"\nthe city's name\nA\nit's\nB\ngit push", PUSHES],
+  ]
+
+  expect(touches.map(([command]) => [command, outwardOf('Bash', { command })])).toEqual(touches)
+})
+
+test('heredoc text that no shell runs is not a touch', () => {
+  const reads = [
+    "cat > note.md <<'EOF'\ngit push\nEOF",
+    'cat > note.md <<EOF\ngit push\nEOF',
+    "cat > note.md <<-'EOF'\n\tgit push\n\tEOF",
+    "cat > note.md <<'EOF'\nscripts/gh-post-comment.sh pr:12 note.md\nEOF\ngit status",
+    "cat > note.md <<'EOF'\n$(git push) and `git push`\nEOF",
+    'cat > note.md <<EOF\n\\$(git push) and \\`git push\\`\nEOF',
+    "bash <<'B'\ncat > note.md <<'EOF'\ngit push\nEOF\nB",
+    "bash -n run.sh\ncat > note.md <<'EOF'\ngit push\nEOF",
+  ]
+
+  expect(reads.filter(command => outwardOf('Bash', { command }) !== null)).toEqual([])
+})
+
+test('heredoc text that a shell runs is a touch', () => {
+  const touches: [string, string][] = [
+    ["bash <<'B'\ngit push\nB", PUSHES],
+    ["cd /repo && timeout 60 /bin/zsh -s <<'Z'\ngit push\nZ", PUSHES],
+    ["cat <<'EOF' | bash\ngit push\nEOF", PUSHES],
+    ["cat <<'EOF' |\ngit push\nEOF\nbash", PUSHES],
+    [`${NOTE}bash <<'B'\ngit push\nB`, PUSHES],
+    [`bash <<'B'\n${NOTE}git push\nB`, PUSHES],
+    [`${NOTE}cat <<'EOF' | bash\ngit push\nEOF`, PUSHES],
+  ]
+
+  expect(touches.map(([command]) => [command, outwardOf('Bash', { command })])).toEqual(touches)
+})
+
+// Heredoc text that pushes, saved as a script.
+const SCRIPT = "cat > run.sh <<'EOF'\ngit push\nEOF\n"
+
+test('heredoc text is a touch when a shell comes later in the same call', () => {
+  const touches: [string, string][] = [
+    [`${SCRIPT}bash run.sh`, PUSHES],
+    [`${SCRIPT}chmod +x run.sh\ncd /repo && /bin/sh run.sh`, PUSHES],
+    ["{ cat <<'EOF'\ngit push\nEOF\n} | bash", PUSHES],
+    ["(cat <<'EOF'\ngit push\nEOF\n) | zsh", PUSHES],
+    [`${SCRIPT}${NOTE}bash run.sh`, PUSHES],
+    [`bash <<'B'\n${SCRIPT}bash run.sh\nB`, PUSHES],
+    [`bash <<'B'\n${SCRIPT}B\nbash run.sh`, PUSHES],
+    // The same text twice, with a shell after only the first.
+    [`bash <<'B'\n${SCRIPT}B\nbash run.sh\nbash <<'B'\n${SCRIPT}B`, PUSHES],
+    [`${SCRIPT}cat > out.md <<END\n$(bash run.sh)\nEND`, PUSHES],
+  ]
+
+  expect(touches.map(([command]) => [command, outwardOf('Bash', { command })])).toEqual(touches)
+})
+
+test('heredoc text is not a touch when no shell is on its row or later', () => {
+  const reads = [
+    `${SCRIPT}cat run.sh`,
+    "cat <<'EOF' |\ngit push\nEOF\ntee note.md",
+    `bash -n old.sh\n${SCRIPT}git status`,
+    // The only shell is in heredoc text that nothing runs.
+    "cat > note.md <<'EOF'\ngit push\nbash run.sh\nEOF\ngit status",
+    `${SCRIPT}cat > note.md <<'END'\nbash run.sh\nEND`,
+    // The outer shell comes before the script, not after it.
+    `bash <<'B'\n${SCRIPT}git status\nB`,
+  ]
+
+  expect(reads.filter(command => outwardOf('Bash', { command }) !== null)).toEqual([])
+})
+
+test('a command substituted into unquoted heredoc text is a touch', () => {
+  const touches: [string, string][] = [
+    ['cat > note.md <<EOF\n$(git push)\nEOF', PUSHES],
+    ["cat > note.md <<EOF\nthe city's name: $(git push)\nEOF", PUSHES],
+    ["cat > note.md <<EOF\nthe city's name: `git push`\nEOF", PUSHES],
+    ["cat > note.md <<EOF\nthe city's name: $(echo $(date) && (git push))\nEOF", PUSHES],
+    ["bash <<B\necho \"the result: $(git push)\"\nB", PUSHES],
+  ]
+
+  expect(touches.map(([command]) => [command, outwardOf('Bash', { command })])).toEqual(touches)
+})
+
+test('a command substituted into heredoc text that a shell runs is a touch, in quotes or a quoted heredoc', () => {
+  const touches: [string, string][] = [
+    ['bash <<B\necho "$(echo "$(git push)")"\nB', PUSHES],
+    ['bash <<B\necho "$(echo "`git push`")"\nB', PUSHES],
+    ["bash <<B\necho 'the result: $(git push)'\nB", PUSHES],
+    ["bash <<B\ncat > note.md <<'EOF'\n$(git push)\nEOF\nB", PUSHES],
+    ['bash <<B\necho "$(grep -c \'(\' note.md)"\ngit push\nB', PUSHES],
+    ['bash <<B\necho "$(grep -c \'(\' note.md; git push)"\nB', PUSHES],
+    // A later `)` does not end the substitution.
+    ['bash <<B\nN="$(grep -c \'(\' note.md)"\ngit push\necho "done :)"\nB', PUSHES],
+    ['bash <<B\necho "$(grep -c \'(\' note.md)"\n(cd . && git push)\necho "2) ok"\nB', PUSHES],
+    ['bash <<B\nscripts/gh-post-comment.sh "$(cat target)" note.md\nB', 'comments on a GitHub PR or issue'],
+    ['bash <<B\necho "$(bash <<\'C\'\necho "$(git push)"\nC\n)"\nB', PUSHES],
+  ]
+
+  expect(touches.map(([command]) => [command, outwardOf('Bash', { command })])).toEqual(touches)
+})
+
+test('quoted text that a substitution does not print, or an escaped one, in heredoc text that a shell runs is not a touch', () => {
+  const reads = [
+    "bash <<B\necho '\\$(git push)'\nB",
+    "bash <<B\necho \"$(grep -c '$(git push)' note.md)\"\nB",
+    "bash <<B\necho $(grep -c '$(git push)' note.md)\nB",
+    "bash <<B\n$(cat > note.md <<'EOF'\n$(git push)\nEOF\n)\nB",
+    "bash <<B\necho \"$(cat > note.md <<'EOF'\n$(git push)\nEOF\n)\"\nB",
+  ]
+
+  expect(reads.filter(command => outwardOf('Bash', { command }) !== null)).toEqual([])
+})
+
+test('a command after `<<` that starts no heredoc is a touch', () => {
+  const touches: [string, string][] = [
+    ['echo $((1<<2))\ngit push', PUSHES],
+    ["cat <<< 'one line'\ngit push", PUSHES],
+    ["cat > note.md <<'EOF'\nno end line\ngit push", PUSHES],
+    ['echo "a << b"\ngit push', PUSHES],
+  ]
+
+  expect(touches.map(([command]) => [command, outwardOf('Bash', { command })])).toEqual(touches)
+})
+
+test('a session tracks a comment posted and a body written by script, and not the body fetched', async ($, on) => {
+  world(on)
+
+  await start($)
+  await bash($, 'scripts/gh-edit-body.sh fetch pr:12 body.md')
+  await bash($, 'scripts/gh-edit-body.sh write pr:12 body.md')
+  await bash($, 'scripts/gh-post-comment.sh pr:12 note.md')
+
+  const { texts } = await textsOf($)
+
+  expect(texts).toEqual([
+    '0 records · 2 touches · 2 without a record',
+    'Without a record',
+    '#1 Bash',
+    'scripts/gh-edit-body.sh write pr:12 body.md',
+    'edits a GitHub PR, issue or comment',
+    '#2 Bash',
+    'scripts/gh-post-comment.sh pr:12 note.md',
+    'comments on a GitHub PR or issue',
+  ])
+})
+
+// A push inside unquoted heredocs, each in a `$(...)` in the one around it.
+function nestedPush(levels: number, quote = '', first = ''): string {
+  let command = 'git push'
+
+  for (let level = levels; level > 0; level--) {
+    command = `bash <<E${level}\necho ${quote}$(${first}${command}\n)${quote}\nE${level}`
+  }
+
+  return command
+}
+
+test('a session tracks a push inside 22 nested unquoted heredocs', async ($, on) => {
+  world(on)
+
+  await start($)
+  await bash($, nestedPush(22))
+
+  const { texts } = await textsOf($)
+
+  expect(texts[0]).toBe('0 records · 1 touch · 1 without a record')
+})
+
+test('a session tracks a push inside 22 nested unquoted heredocs, each in quotes', async ($, on) => {
+  world(on)
+
+  await start($)
+  await bash($, nestedPush(22, '"'))
+
+  const { texts } = await textsOf($)
+
+  expect(texts[0]).toBe('0 records · 1 touch · 1 without a record')
+})
+
+test('a session tracks a push inside 40 nested unquoted heredocs, each in quotes with an open parenthesis', async ($, on) => {
+  world(on)
+
+  await start($)
+  await bash($, nestedPush(40, '"', "grep '(' note.md; "))
+
+  const { texts } = await textsOf($)
+
+  expect(texts[0]).toBe('0 records · 1 touch · 1 without a record')
+})
+
 test('outward commands and tools are touches, reads are not', () => {
   const touches = [
     'gh pr create --title x --body y',
