@@ -15,6 +15,14 @@ const MAX_MARKDOWN = 10000
 const MAX_LINES = 200
 const MIN_ROWS = 10
 
+// The origins that are the person's own gesture: Enter at the prompt, the
+// Remote Control bridge, and the host's own turn under `claude -p`.
+const PERSON: ReadonlySet<string> = new Set(['composer', 'bridge', 'sdk'])
+
+// The verbs that read or write a file at a path given, or delete, empty or
+// rename a drawing.
+const GUARDED: ReadonlySet<string> = new Set(['load', 'save', 'export', 'rm', 'clear', 'rename'])
+
 const USAGE = [
   'Usage:',
   '  /draw [name]            open the editor on a drawing (default: the last one)',
@@ -166,6 +174,11 @@ export const register: Register = on => {
 
   on('command.run', { command: COMMAND }, async ($, e) => {
     const [verb, first, second] = e.args.trim().split(/\s+/).filter(Boolean)
+
+    // The model, a peer session or another plugin may not.
+    if (verb !== undefined && GUARDED.has(verb) && !PERSON.has(e.origin.kind)) {
+      return { text: 'Only the person can load, save, export, delete, clear or rename a drawing.' }
+    }
 
     if (verb === undefined) {
       const last = await $.store.get(LAST)
