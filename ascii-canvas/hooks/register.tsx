@@ -19,8 +19,9 @@ const MIN_ROWS = 10
 // Remote Control bridge, and the host's own turn under `claude -p`.
 const PERSON: ReadonlySet<string> = new Set(['composer', 'bridge', 'sdk'])
 
-// The verbs that read or write a file at a path given, or delete a drawing.
-const GUARDED: ReadonlySet<string> = new Set(['load', 'save', 'export', 'rm'])
+// The verbs that read or write a file at a path given, or delete, empty or
+// rename a drawing.
+const GUARDED: ReadonlySet<string> = new Set(['load', 'save', 'export', 'rm', 'clear', 'rename'])
 
 const USAGE = [
   'Usage:',
@@ -176,7 +177,7 @@ export const register: Register = on => {
 
     // The model, a peer session or another plugin may not.
     if (verb !== undefined && GUARDED.has(verb) && !PERSON.has(e.origin.kind)) {
-      return { text: 'Only the person can load, save, export or delete a drawing.' }
+      return { text: 'Only the person can load, save, export, delete, clear or rename a drawing.' }
     }
 
     if (verb === undefined) {
