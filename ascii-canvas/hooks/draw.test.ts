@@ -467,6 +467,31 @@ describe('/draw', () => {
     expect((await $.command.run(run('frobnicate now'))).text).toContain('unknown subcommand')
     expect((await $.command.run(run('load missing.json'))).text).toContain('not a readable drawing file')
   })
+
+  test('only the person reads or writes a file, or deletes, clears or renames a drawing', async ($, on) => {
+    const seen = engine(on)
+    seen.files.set('demo.draw.json', JSON.stringify(drawing([box('s1', 0, 0, 14, 3, 'API')])))
+    seen.files.set('other.draw.json', JSON.stringify(blank('other')))
+    expect((await $.command.run(run('load demo.draw.json'))).text).toContain('Editing "demo" (1 shape)')
+
+    for (const origin of [{ kind: 'peer' }, { kind: 'plugin', name: 'other' }] as const) {
+      for (const args of [
+        'export out.txt',
+        'save copy.draw.json',
+        'load other.draw.json',
+        'rm demo',
+        'clear',
+        'rename moved',
+      ]) {
+        const answer = await $.command.run({ ...run(args), origin })
+        expect(answer.text).toBe('Only the person can load, save, export, delete, clear or rename a drawing.')
+      }
+    }
+
+    expect([...seen.files.keys()]).toEqual(['demo.draw.json', 'other.draw.json'])
+    expect((await $.command.run(run('list'))).text).toBe('Saved drawings: demo')
+    expect((await $.command.run(run('show demo'))).text).toContain('API')
+  })
 })
 
 describe('ascii blocks', () => {
