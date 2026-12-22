@@ -6,6 +6,9 @@ export type FileDiff = {
   lines: string[]
   // How many lines of the diff were left out to keep the log small.
   cut: number
+  // Whether the file changed again and could not be diffed, so later changes
+  // are missing: a restart lost its copy, or it can no longer be read.
+  isOutOfDate: boolean
 }
 
 // Something the agent did that the work log must cover: a file it changed,
