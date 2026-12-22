@@ -467,6 +467,22 @@ describe('/draw', () => {
     expect((await $.command.run(run('frobnicate now'))).text).toContain('unknown subcommand')
     expect((await $.command.run(run('load missing.json'))).text).toContain('not a readable drawing file')
   })
+
+  test('only the person reads or writes a file, or deletes a drawing', async ($, on) => {
+    const seen = engine(on)
+    await $.command.run(run('new arch'))
+    seen.files.set('other.draw.json', JSON.stringify(blank('other')))
+
+    for (const origin of [{ kind: 'peer' }, { kind: 'plugin', name: 'other' }] as const) {
+      for (const args of ['export out.txt', 'save arch.draw.json', 'load other.draw.json', 'rm arch']) {
+        const answer = await $.command.run({ ...run(args), origin })
+        expect(answer.text).toBe('Only the person can load, save, export or delete a drawing.')
+      }
+    }
+
+    expect([...seen.files.keys()]).toEqual(['other.draw.json'])
+    expect((await $.command.run(run('list'))).text).toBe('Saved drawings: arch')
+  })
 })
 
 describe('ascii blocks', () => {
