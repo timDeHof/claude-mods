@@ -24,7 +24,7 @@ What a mod keeps is plain text, and nothing redacts it. A secret that appears in
 
 | Mod | What it keeps |
 | --- | --- |
-| `touch-log` | Each recorded command and file diff, and the text of each changed file as it was before the first change (files up to 1 MB). `/touches export <path>` appends the records to the file you name. |
+| `touch-log` | Each recorded command and file diff, and the text of each changed file as it was before the first change (files up to 1 MB). The commands and diffs are saved so they come back after a restart, for the 20 sessions saved most recently. `/touches export <path>` appends the records to the file you name. |
 | `save-point` | A full copy of each file before the agent first changes it, in `.claude/save-points` in the project. A `.gitignore` in that folder keeps the copies out of Git. It also keeps a list of the save points: each file's path and hash, and the start of the message that began the point. |
 | `verification-ledger` | The last 20 lines of each check's output. |
 | `ascii-canvas` | Your drawings. `/draw save` and `/draw export` write to the file you name. |
