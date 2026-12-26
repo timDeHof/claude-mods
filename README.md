@@ -1,12 +1,13 @@
 # claude-mods
 
-Eleven mods for [Claude Code](https://code.claude.com/docs). Each top-level folder is one mod. Each installs as a plugin from the `tim-tools` marketplace in this repository.
+Twelve mods for [Claude Code](https://code.claude.com/docs). Each top-level folder is one mod. Each installs as a plugin from the `tim-tools` marketplace in this repository.
 
 ## Mods
 
 | Mod | What it does |
 |---|---|
 | [`ascii-canvas`](ascii-canvas) | Draw ASCII art on a canvas |
+| [`blast-radius`](blast-radius) | Holds risky shell commands and shows what they would change, with Proceed and Cancel |
 | [`decision-log`](decision-log) | Records each judgment call the agent makes with the files it names for it, lists its edits to those files under it, and opens them with `/decisions` to accept or overturn, hardest to reverse first |
 | [`fuel-gauge`](fuel-gauge) | Shows your 5-hour limit, weekly limit and context in the status line, warns at 80% and 95%, and opens three dials with `/fuel` |
 | [`play-by-play`](play-by-play) | A one-line bar above the prompt that says in plain English what the agent is doing right now, with a panel of every step |
@@ -31,7 +32,7 @@ Replace `touch-log` with any name from the table. See [Install and manage plugin
 
 ## Requirements
 
-- CI checks ten of the eleven mods on Claude Code 2.1.291 to 2.1.294. Each mod's version is `CLAUDE_CODE_VERSION` in `.github/workflows/<mod>.yml`. `ascii-canvas` has no workflow.
+- CI checks eleven of the twelve mods on Claude Code 2.1.291 to 2.1.294. Each mod's version is `CLAUDE_CODE_VERSION` in `.github/workflows/<mod>.yml`. `ascii-canvas` has no workflow.
 - `tim-says-done` plays its sounds with `afplay`, so the sounds need macOS.
 
 ## Development
@@ -42,8 +43,10 @@ Replace `touch-log` with any name from the table. See [Install and manage plugin
 
 ## Credits
 
+[`blast-radius`](blast-radius) is a changed copy of the mod in [claude-code-playground](https://github.com/anthropics/claude-code-playground), under [Apache 2.0](blast-radius/LICENSE).
+
 The three sounds in [`tim-says-done/sounds`](tim-says-done/sounds) were exported from [Foley](https://usefoley.dev), which is MIT licensed.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT, except `blast-radius`. See [LICENSE](LICENSE).

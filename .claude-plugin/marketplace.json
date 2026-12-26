@@ -10,6 +10,11 @@
       "description": "Draw ASCII art on a canvas"
     },
     {
+      "name": "blast-radius",
+      "source": "./blast-radius",
+      "description": "Holds risky shell commands and shows what they would change, with Proceed and Cancel"
+    },
+    {
       "name": "verification-ledger",
       "source": "./verification-ledger",
       "description": "Tracks verification evidence against Git working-tree snapshots"
