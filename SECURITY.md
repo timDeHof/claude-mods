@@ -14,7 +14,7 @@ Only the latest commit on `main` is supported. Earlier tagged releases get no fi
 
 No mod calls the network itself. Four mods run other programs:
 
-- `blast-radius` runs `bash`, `find`, `du` and `git` to measure what a held command would change. For a migration it runs the project's own status command, such as `python3 manage.py showmigrations`, before you answer.
+- `blast-radius` runs `bash`, `find`, `du` and `git` to measure what a held command would change, before you answer. It turns off the `fsmonitor` program a repository's git config can name, but a clean filter set there can still run.
 - `verification-ledger` runs `git` to read the working tree, and runs your project's own package scripts (`npm`, `pnpm`, `yarn` or `bun`, as `run <script>`) in a directory you approved.
 - `ticket-focus` runs your own `gh` to read an issue.
 - `tim-says-done` runs `afplay` to play a sound.

@@ -3,7 +3,8 @@
 //
 // Copied from github.com/anthropics/claude-code-playground (claude-code/mods/blast-radius
 // at e9ab132) and changed: asks through $.ui.ask where no pane can open, says why it
-// refused, and does not count paths that use shell syntax it can't expand.
+// refused, reports every risky command on the line, runs none of the project's code to
+// measure, and does not count paths that use shell syntax it can't expand.
 //
 // Blast Radius: holds a risky Bash command and shows what it would change.
 //
@@ -30,8 +31,8 @@ let held = null;
 
 export function register(on) {
   on("tool.call", { tool: "Bash" }, async ($, e, next) => {
-    const risk = classify(String(e.command ?? ""));
-    if (risk === null) {
+    const risks = classify(String(e.command ?? ""));
+    if (risks.length === 0) {
       return next(e);
     }
     // One hold at a time. If another risky call is already held (a subagent's,
@@ -43,25 +44,29 @@ export function register(on) {
       }
       await $.process.run(["sleep", POLL_SECONDS], { timeoutMs: 5000 });
     }
-    const mine = { command: String(e.command), risk, report: null, decision: null, where: "pane" };
+    const mine = { command: String(e.command), label: risks.map((r) => r.label).join(", "), report: null, decision: null, where: "pane" };
     held = mine;
 
     let opened = { isPlaced: false };
     let decision;
-    let summary = risk.label;
+    let summary = mine.label;
     let detail = ""; // what went wrong, or what the person typed
     try {
       // Measure where the command will run: the session folder, moved by any
       // `cd dir &&` or `git -C dir` earlier in the same command line.
       const sessionCwd = await $.session.cwd();
-      const cwd = risk.dir ? await resolveDir($, sessionCwd, risk.dir) : sessionCwd;
-      mine.report = cwd === null
-        ? { summary: `${risk.label} in ${risk.dir}`, lines: [], note: `Couldn't find the folder ${risk.dir}, so I couldn't measure what this would change.` }
-        : await measure($, risk, cwd);
+      const reports = [];
+      for (const risk of risks) {
+        const cwd = risk.dir ? await resolveDir($, sessionCwd, risk.dir) : sessionCwd;
+        reports.push(cwd === null
+          ? { summary: `${risk.label} in ${risk.dir}`, lines: [], note: `Couldn't find the folder ${risk.dir}, so I couldn't measure what this would change.` }
+          : await measure($, risk, cwd));
+      }
+      mine.report = combine(reports);
       summary = mine.report.summary;
 
       try {
-        opened = await $.ui.open({ id: PANE_ID, title: "Blast Radius", focus: true, rows: paneRows(mine.report) });
+        opened = await $.ui.open({ id: PANE_ID, title: "Blast Radius", focus: true, rows: paneRows(mine) });
         if (!opened.isPlaced) {
           mine.where = "band";
         }
@@ -137,10 +142,39 @@ export function register(on) {
   });
 }
 
+/** One report for the whole line, so Proceed never covers a risky command it found but didn't name. */
+function combine(reports) {
+  if (reports.length === 1) {
+    return reports[0];
+  }
+  const lines = reports.flatMap((r) => r.lines);
+  return {
+    summary: `run ${reports.length} risky commands: ${reports.map((r, i) => `(${i + 1}) ${r.summary}`).join("; ")}`,
+    lines: lines.slice(0, LIST_MAX),
+    more: Math.max(0, lines.length - LIST_MAX) + reports.reduce((n, r) => n + (r.more ?? 0), 0),
+    note: ["Each was measured before any of them runs.", ...new Set(reports.map((r) => r.note).filter(Boolean))].join(" "),
+  };
+}
+
+// $.ui.ask refuses a question over about 2,000 characters.
+const QUESTION_MAX = 1900;
+// Longer than this, a command could push the pane's buttons out of view.
+const PANE_COMMAND_MAX = 1000;
+
+/** Cuts the middle out of a text that is too long, and says so. */
+function clip(text, max) {
+  if (text.length <= max) {
+    return text;
+  }
+  const half = Math.floor((max - 40) / 2);
+  return `${text.slice(0, half)}\n[... ${text.length - 2 * half} characters not shown ...]\n${text.slice(-half)}`;
+}
+
 /** The report as one question, for a session with no screen to draw it on. */
 function question({ command, report }) {
   const more = report.more ? [`+ ${report.more} more`] : [];
-  return [command, `This would ${report.summary}.`, ...report.lines, ...more, report.note, "Run it?"].filter(Boolean).join("\n");
+  const about = clip([`This would ${report.summary}.`, ...report.lines, ...more, report.note, "Run it?"].filter(Boolean).join("\n"), QUESTION_MAX - 600);
+  return `${clip(command, QUESTION_MAX - about.length - 1)}\n${about}`;
 }
 
 // ---- What counts as risky -------------------------------------------------
@@ -158,12 +192,13 @@ function joinDir(dir, arg) {
   return dir ? `${dir}/${arg}` : arg;
 }
 
-/** The first risky segment of a shell command, or null. */
+/** Every risky segment of a shell command, in order. */
 function classify(command) {
   let dir = null; // where a `cd` earlier on the line moved to; null means the session folder
   const scopes = []; // dir to restore when a ( subshell ) closes
   const pushed = []; // pushd stack, for popd
-  for (const raw of command.split(/&&|\|\||;|\||\n/)) {
+  const risks = [];
+  for (const raw of command.split(/&&|\|\||;|\||\n|(?<![<>])&(?!>)/)) {
     const opens = (raw.match(/^\s*\(+/)?.[0].trim().length) ?? 0;
     // Trailing redirects and & don't hide a closing ) : `(cd sub && make) > log`.
     const tail = raw.replace(/(?:\s*(?:\d*>>?|&>>?|<)\s*\S+|\s*&)+\s*$/, "");
@@ -172,17 +207,16 @@ function classify(command) {
       scopes.push(dir);
     }
     const risk = classifySegment(raw, dir, pushed);
-    if (risk !== null && risk.cd === undefined) {
-      return risk;
-    }
-    if (risk !== null) {
+    if (risk?.cd !== undefined) {
       dir = risk.cd; // a cd, pushd or popd moved the folder
+    } else if (risk !== null) {
+      risks.push(risk);
     }
     for (let k = 0; k < closes && scopes.length > 0; k += 1) {
       dir = scopes.pop(); // a cd inside ( ... ) doesn't outlive it
     }
   }
-  return null;
+  return risks;
 }
 
 // Words that can come before the real command without changing what it does.
@@ -271,19 +305,19 @@ function classifySegment(segment, dir, pushed) {
     }
     const joined = words.join(" ");
     if (/\balembic\s+upgrade\b/.test(joined)) {
-      return { kind: "migrate", tool: "alembic", label: "alembic upgrade", dir };
+      return { kind: "migrate", label: "alembic upgrade", dir };
     }
     if (/\bdb:migrate(?!:status\b)/.test(joined)) {
-      return { kind: "migrate", tool: "rails", label: "db:migrate", dir };
+      return { kind: "migrate", label: "db:migrate", dir };
     }
     if (/\bprisma\s+migrate\b/.test(joined)) {
-      return { kind: "migrate", tool: "prisma", label: "prisma migrate", dir };
+      return { kind: "migrate", label: "prisma migrate", dir };
     }
     if (/\bmanage\.py\s+migrate\b/.test(joined)) {
-      return { kind: "migrate", tool: "django", label: "manage.py migrate", dir };
+      return { kind: "migrate", label: "manage.py migrate", dir };
     }
     if (!READ_ONLY.has(cmd) && args.includes("migrate")) {
-      return { kind: "migrate", tool: "unknown", label: "migrate", dir };
+      return { kind: "migrate", label: "migrate", dir };
     }
   }
   return null;
@@ -302,15 +336,11 @@ async function resolveDir($, sessionCwd, dir) {
   return run.exitCode === 0 && out !== "" ? out : null;
 }
 
-/** Splits one segment into words, honouring quotes. Good enough to read flags and paths. */
+/** Splits one segment into words as the shell does: quoted and bare parts that touch are one word. */
 function tokenize(text) {
-  const words = [];
-  const re = /"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g;
-  let m;
-  while ((m = re.exec(text)) !== null) {
-    words.push(m[1] ?? m[2] ?? m[3]);
-  }
-  return words;
+  const words = text.match(/(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|\S)+/g) ?? [];
+  // A quote left without its pair stays in the word, so measureRm won't count that path.
+  return words.map((word) => word.replace(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g, (_, double, single) => double ?? single));
 }
 
 // ---- Measuring the blast radius -------------------------------------------
@@ -322,7 +352,7 @@ async function measure($, risk, cwd) {
       return await measureRm($, risk, cwd);
     }
     if (risk.kind === "migrate") {
-      return await measureMigrations($, risk, cwd);
+      return { summary: `run ${risk.label} (pending migrations not listed)`, lines: [], note: "Listing them would run the project's own code before you answer." };
     }
     return await measureGit($, risk, cwd);
   } catch (error) {
@@ -356,8 +386,8 @@ async function measureRm($, risk, cwd) {
   if (risk.targets.length === 0) {
     return { summary: "rm with no paths", lines: [], note: "No paths to expand." };
   }
-  // Variables, $(...), braces and escapes aren't expanded here, so a count would be wrong.
-  if (risk.targets.some((t) => /[$`{\\]/.test(t))) {
+  // None of this syntax is expanded here, so a count would be wrong.
+  if (risk.targets.some((t) => /[$`{(\\"']|^~[^/]/.test(t))) {
     return { summary: `${risk.label} ${risk.targets.join(" ")} (could not measure it)`, lines: [], note: "A path uses shell syntax I don't expand, so I can't tell what this would delete." };
   }
   const run = await $.process.run(["bash", "-c", RM_SCRIPT, "blast-radius", ...risk.targets], { cwd, timeoutMs: 15000 });
@@ -376,6 +406,10 @@ async function measureRm($, risk, cwd) {
     note: `Paths: ${risk.targets.join(" ")}`,
   };
 }
+
+// A repo's own config can name programs for git to run. These turn off the ones a measuring
+// command would start. Clean filters can't be turned off this way.
+const GIT = ["git", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false"];
 
 async function measureGit($, risk, cwd) {
   if (risk.kind === "git-push-force") {
@@ -404,7 +438,7 @@ async function measureGit($, risk, cwd) {
         paths.push(a);
       }
     }
-    const run = await $.process.run(["git", "clean", "-n", ...flags, "--", ...paths], { cwd, timeoutMs: 15000 });
+    const run = await $.process.run([...GIT, "clean", "-n", ...flags, "--", ...paths], { cwd, timeoutMs: 15000 });
     if (run.exitCode !== 0) {
       return { summary: "git clean (could not dry-run it)", lines: [], note: run.stderr.trim().slice(0, 200) };
     }
@@ -416,14 +450,14 @@ async function measureGit($, risk, cwd) {
       note: "From git clean -n. Untracked files are not in git, so they can't be recovered.",
     };
   }
-  const status = await $.process.run(["git", "status", "--porcelain"], { cwd, timeoutMs: 15000 });
+  const status = await $.process.run([...GIT, "status", "--porcelain"], { cwd, timeoutMs: 15000 });
   if (status.exitCode !== 0) {
     return { summary: `${risk.label} (not a git repo here?)`, lines: [], note: status.stderr.trim().slice(0, 200) };
   }
   const rows = status.stdout.split("\n").filter((l) => l.length > 3 && !l.startsWith("??"));
   // reset --hard drops staged and unstaged changes; checkout -- . drops unstaged ones.
   const lost = risk.kind === "git-reset" ? rows : rows.filter((l) => l[1] !== " ");
-  const stat = await $.process.run(["git", "diff", "--shortstat", risk.kind === "git-reset" ? "HEAD" : "--"], { cwd, timeoutMs: 15000 });
+  const stat = await $.process.run([...GIT, "diff", "--shortstat", risk.kind === "git-reset" ? "HEAD" : "--"], { cwd, timeoutMs: 15000 });
   return {
     summary: lost.length === 0 ? "discard nothing: no uncommitted changes" : `discard uncommitted changes in ${lost.length} ${lost.length === 1 ? "file" : "files"}`,
     lines: lost.slice(0, LIST_MAX).map((l) => `${l.slice(0, 2)} ${l.slice(3)}`),
@@ -440,58 +474,28 @@ async function measurePush($, risk, cwd) {
   let [source, branch] = spec.includes(":") ? spec.split(":") : [spec, spec];
   branch = (branch ?? "").replace(/^refs\/heads\//, "");
   if (!branch) {
-    const head = await $.process.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], { cwd, timeoutMs: 10000 });
+    const head = await $.process.run([...GIT, "rev-parse", "--abbrev-ref", "HEAD"], { cwd, timeoutMs: 10000 });
     branch = head.stdout.trim();
     source = "HEAD";
   } else if (branch === "HEAD") {
     // `git push origin HEAD` pushes the current branch to its namesake.
-    const head = await $.process.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], { cwd, timeoutMs: 10000 });
+    const head = await $.process.run([...GIT, "rev-parse", "--abbrev-ref", "HEAD"], { cwd, timeoutMs: 10000 });
     branch = head.stdout.trim();
     source = "HEAD";
   }
   source = source || "HEAD";
   const ref = `${remote}/${branch}`;
-  const known = await $.process.run(["git", "rev-parse", "--verify", "--quiet", ref], { cwd, timeoutMs: 10000 });
+  const known = await $.process.run([...GIT, "rev-parse", "--verify", "--quiet", ref], { cwd, timeoutMs: 10000 });
   if (known.exitCode !== 0) {
     return { summary: `force-push to ${ref}`, lines: [], note: `No local copy of ${ref}, so I can't tell which commits the push would drop. Run git fetch first.` };
   }
-  const log = await $.process.run(["git", "log", "--oneline", "--no-decorate", `${source}..${ref}`], { cwd, timeoutMs: 15000 });
+  const log = await $.process.run([...GIT, "log", "--oneline", "--no-decorate", `${source}..${ref}`], { cwd, timeoutMs: 15000 });
   const dropped = log.stdout.split("\n").filter((l) => l !== "");
   return {
     summary: dropped.length === 0 ? `force-push to ${ref}: drops no commits` : `force-push to ${ref}: drops ${dropped.length} ${dropped.length === 1 ? "commit" : "commits"}`,
     lines: dropped.slice(0, LIST_MAX),
     more: Math.max(0, dropped.length - LIST_MAX),
     note: `Commits on ${ref} that ${source} doesn't have, as of the last fetch.`,
-  };
-}
-
-const MIGRATION_LISTERS = {
-  django: { argv: ["python3", "manage.py", "showmigrations", "--plan"], pending: (l) => l.startsWith("[ ]"), strip: (l) => l.slice(4) },
-  alembic: { argv: ["alembic", "history", "-r", "current:head"], pending: (l) => l.includes("->"), strip: (l) => l },
-  rails: { argv: ["bin/rails", "db:migrate:status"], pending: (l) => /^\s*down\b/.test(l), strip: (l) => l.trim() },
-  prisma: { argv: ["npx", "--no-install", "prisma", "migrate", "status"], pending: (l) => /^\s{2}\S/.test(l), strip: (l) => l.trim() },
-};
-
-async function measureMigrations($, risk, cwd) {
-  const lister = MIGRATION_LISTERS[risk.tool];
-  if (lister === undefined) {
-    return { summary: "run migrations", lines: [], note: "I can't list the pending migrations for this tool, so the list is not shown." };
-  }
-  let run;
-  try {
-    run = await $.process.run(lister.argv, { cwd, timeoutMs: 20000 });
-  } catch (error) {
-    run = { exitCode: -1, stdout: "", stderr: String(error?.message ?? error) };
-  }
-  if (run.exitCode !== 0) {
-    return { summary: `run ${risk.label}`, lines: [], note: `Couldn't list pending migrations (${lister.argv.join(" ")} failed).` };
-  }
-  const pending = run.stdout.split("\n").filter(lister.pending).map(lister.strip);
-  return {
-    summary: pending.length === 0 ? `run ${risk.label}: nothing pending` : `apply ${pending.length} pending ${pending.length === 1 ? "migration" : "migrations"}`,
-    lines: pending.slice(0, LIST_MAX),
-    more: Math.max(0, pending.length - LIST_MAX),
-    note: `From ${lister.argv.join(" ")}.`,
   };
 }
 
@@ -511,8 +515,9 @@ function size(bytes) {
 
 // ---- Drawing --------------------------------------------------------------
 
-function paneRows(report) {
-  return Math.min(24, 9 + report.lines.length + (report.more ? 1 : 0));
+function paneRows({ command, report }) {
+  const wrapped = [command, report.summary, report.note ?? ""].reduce((n, text) => n + Math.floor(text.length / 60), 0);
+  return Math.min(24, 9 + report.lines.length + (report.more ? 1 : 0) + wrapped);
 }
 
 function draw(t, state) {
@@ -534,8 +539,8 @@ function draw(t, state) {
     borderColor: "yellow",
     paddingX: 1,
     children: [
-      Text({ key: "title", bold: true, color: "yellow", children: `⚠ Blast Radius · ${state.risk.label}` }),
-      Text({ key: "cmd", children: [Text({ dimColor: true, children: "Command  " }), Text({ bold: true, children: state.command })], wrap: "truncate-end" }),
+      Text({ key: "title", bold: true, color: "yellow", children: `⚠ Blast Radius · ${state.label}` }),
+      Text({ key: "cmd", children: [Text({ dimColor: true, children: "Command  " }), Text({ bold: true, children: clip(state.command, PANE_COMMAND_MAX) })], wrap: "wrap" }),
       Text({ key: "sum", children: [Text({ dimColor: true, children: "Would    " }), Text({ color: "red", bold: true, children: report.summary })] }),
       Box({ key: "list", flexDirection: "column", marginTop: 1, children: list }),
       report.note ? Text({ key: "note", dimColor: true, italic: true, children: report.note, wrap: "wrap" }) : null,
