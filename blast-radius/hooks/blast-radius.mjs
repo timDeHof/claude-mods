@@ -195,7 +195,8 @@ function joinDir(dir, arg) {
 // What separates two commands. An & in a redirect (2>&1, &>) doesn't.
 const SEPARATOR = /&&|\|\||;|\||\n|(?<![<>])&(?!>)/;
 const SEPARATOR_HERE = new RegExp(SEPARATOR.source, "y");
-const HEREDOC_HERE = /<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([^\s;&|<>()'"\\]+))/y;
+const HEREDOC_HERE = /<<(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s;&|<>()'"\\])+)/y;
+const BACKTICKS_HERE = /`((?:[^`\\]|\\[^])*)`/y;
 const SINGLE_QUOTED_HERE = /'[^']*'/y;
 const ANSI_QUOTED_HERE = /'(?:[^'\\]|\\[^])*'/y; // the '...' of $'...', where \' doesn't close it
 
@@ -207,15 +208,18 @@ function matchAt(regex, text, at) {
 
 /**
  * The commands in `command`, split where the shell would split them: not inside quotes. The commands
- * in a $( ... ) are split out too. `asides` are here-document lines and comments. `isClosed` is false
- * when a quote or a $( has no end, so the split can't be trusted.
+ * in a $( ... ) or backticks are split out too. `asides` are here-document lines and comments.
+ * `isClosed` is false when a quote, a $( or a backtick has no end, so the split can't be trusted.
+ * `isText` reads a here-document's body: only what the shell would run in it is split out.
  */
-function split(command) {
+function split(command, isText = false) {
   const segments = [];
   const asides = [];
   const outer = []; // the levels around the $( ... ) being read; each has quotes of its own
-  let level = { text: "", isQuoted: false, parens: 0, from: 0 };
+  // `math` is how many parens deep a (( ... )) starts, or 0. In one, << is a shift.
+  let level = { text: "", isQuoted: isText, parens: 0, math: 0, from: 0 };
   let heredocs = []; // here-documents that start at the next line
+  let bareDollar = -1; // the place after a $ that would make a quote there $'...'
   let i = 0;
   while (i < command.length) {
     const char = command[i];
@@ -224,18 +228,34 @@ function split(command) {
     if (char === "\\") {
       taken = pair;
       level.text += pair === "\\\n" ? "" : pair; // a backslash at a line's end joins the lines
+      if (pair === "\\\n" && bareDollar === i) {
+        bareDollar += 2;
+      }
     } else if (pair === "$(") {
       taken = pair;
       outer.push(level);
-      level = { text: "", isQuoted: false, parens: 0, from: segments.length };
-    } else if (char === '"') {
+      level = { text: "", isQuoted: false, parens: 0, math: command[i + 2] === "(" ? 1 : 0, from: segments.length };
+    } else if (char === "`") {
+      const ticks = matchAt(BACKTICKS_HERE, command, i);
+      const inner = ticks && split(ticks[1].replace(level.isQuoted ? /\\([`\\$"])/g : /\\([`\\$])/g, "$1"));
+      if (!inner?.isClosed) {
+        return { segments, asides, isClosed: false };
+      }
+      taken = ticks[0];
+      inner.segments[0] = `(${inner.segments[0]}`;
+      inner.segments[inner.segments.length - 1] += " )";
+      segments.push(...inner.segments);
+      asides.push(...inner.asides);
+      level.text += "$()";
+    } else if (char === '"' && !(isText && outer.length === 0)) {
       level.isQuoted = !level.isQuoted;
       level.text += char;
     } else if (level.isQuoted) {
       level.text += char;
     } else if (char === "'") {
-      const quoted = matchAt(level.text.endsWith("$") ? ANSI_QUOTED_HERE : SINGLE_QUOTED_HERE, command, i);
-      if (quoted === undefined) {
+      const quoted = matchAt(bareDollar === i ? ANSI_QUOTED_HERE : SINGLE_QUOTED_HERE, command, i);
+      // bash and zsh disagree on where $$'...' ends.
+      if (quoted === undefined || command.slice(i - 2, i) === "$$") {
         return { segments, asides, isClosed: false };
       }
       taken = quoted[0];
@@ -245,9 +265,10 @@ function split(command) {
       asides.push(taken.slice(1));
     } else if (pair === "<<") {
       const isHereString = command[i + 2] === "<";
-      const heredoc = isHereString ? undefined : matchAt(HEREDOC_HERE, command, i);
+      const heredoc = isHereString || level.math > 0 ? undefined : matchAt(HEREDOC_HERE, command, i);
       if (heredoc !== undefined) {
-        heredocs.push({ isIndented: heredoc[1] !== "", end: heredoc[2] ?? heredoc[3] ?? heredoc[4] });
+        const end = heredoc[2].replace(/'([^']*)'|"([^"]*)"|\\(.)/g, (_, single, double, plain) => single ?? double ?? plain);
+        heredocs.push({ isIndented: heredoc[1] !== "", end, isLiteral: end !== heredoc[2] });
       }
       taken = heredoc?.[0] ?? (isHereString ? "<<<" : pair);
       level.text += taken;
@@ -266,12 +287,21 @@ function split(command) {
         taken = separator;
       } else {
         level.parens = Math.max(0, level.parens + (char === "(" ? 1 : char === ")" ? -1 : 0));
+        if (level.math > level.parens) {
+          level.math = 0;
+        } else if (level.math === 0 && pair === "((") {
+          level.math = level.parens;
+        }
+        if (char === "$") {
+          bareDollar = i + 1;
+        }
         level.text += char;
       }
     }
     i += taken.length;
     if (taken === "\n" && !level.isQuoted) {
-      for (const { isIndented, end } of heredocs) {
+      for (const { isIndented, end, isLiteral } of heredocs) {
+        const from = asides.length;
         let line;
         while (i < command.length && line !== end) {
           const raw = command.slice(i).match(/^[^\n]*/)[0];
@@ -281,12 +311,22 @@ function split(command) {
             asides.push(raw);
           }
         }
+        if (!isLiteral) {
+          const inner = split(asides.slice(from).join("\n"), true);
+          if (!inner.isClosed) {
+            return { segments, asides, isClosed: false };
+          }
+          segments.push(...inner.segments);
+          asides.push(...inner.asides);
+        }
       }
       heredocs = [];
     }
   }
-  segments.push(level.text);
-  return { segments, asides, isClosed: !level.isQuoted && outer.length === 0 };
+  if (!isText) {
+    segments.push(level.text);
+  }
+  return { segments, asides, isClosed: level.isQuoted === isText && outer.length === 0 };
 }
 
 // Commands that never run what is in their quotes, such as a commit message.
@@ -310,7 +350,7 @@ function classify(command) {
   const { segments, asides, isClosed } = split(command);
   if (!isClosed) {
     const named = classifyText(command);
-    return named.length > 0 ? named : [{ kind: "unread", label: "a command with an unmatched quote", dir: null }];
+    return named.length > 0 ? named : [{ kind: "unread", label: "a command with a quote or backtick I can't match", dir: null }];
   }
   let dir = null; // where a `cd` earlier on the line moved to; null means the session folder
   const scopes = []; // dir to restore when a ( subshell ) closes
@@ -409,8 +449,9 @@ function classifySegment(segment, dir, pushed) {
       }
       const sub = args[i];
       const rest = args.slice(i + 1);
+      const options = args.slice(0, i);
       if (sub === "reset" && rest.includes("--hard")) {
-        return { kind: "git-reset", label: "git reset --hard", args: rest, dir: gitDir };
+        return { kind: "git-reset", label: "git reset --hard", args: rest, options, dir: gitDir };
       }
       if (sub === "clean") {
         return { kind: "git-clean", label: "git clean", args: rest, dir: gitDir };
@@ -420,7 +461,7 @@ function classifySegment(segment, dir, pushed) {
       }
       const stagedOnly = sub === "restore" && rest.includes("--staged") && !rest.includes("--worktree") && !rest.includes("-W");
       if ((sub === "checkout" || sub === "restore") && rest.includes(".") && !stagedOnly) {
-        return { kind: "git-checkout", label: `git ${sub} -- .`, args: rest, dir: gitDir };
+        return { kind: "git-checkout", label: `git ${sub} -- .`, args: rest, options, dir: gitDir };
       }
     }
     const joined = words.join(" ");
@@ -541,18 +582,22 @@ async function measureGit($, risk, cwd) {
   if (risk.kind === "git-clean") {
     const flags = [];
     const paths = [];
+    let forces = 0;
     for (let i = 0; i < risk.args.length; i += 1) {
       const a = risk.args[i];
       if (a === "--") {
         paths.push(...risk.args.slice(i + 1));
         break;
       }
-      if (a === "-e" || a === "--exclude") {
+      if (a === "--force") {
+        forces += 1;
+      } else if (a === "-e" || a === "--exclude") {
         flags.push(a, risk.args[i + 1] ?? "");
         i += 1;
       } else if (a.startsWith("--exclude=") || /^-e./.test(a)) {
         flags.push(a);
       } else if (/^-[a-zA-Z]+$/.test(a)) {
+        forces += a.split("f").length - 1;
         const kept = a.replace(/[finq]/g, ""); // -n is added below; -f, -i and -q would change the dry run
         if (kept !== "-") {
           flags.push(kept);
@@ -560,6 +605,9 @@ async function measureGit($, risk, cwd) {
       } else if (!a.startsWith("-")) {
         paths.push(a);
       }
+    }
+    if (forces > 1) {
+      flags.push("-ff"); // a second -f also removes nested repositories; with -n it only lists them
     }
     const run = await $.process.run([...GIT, "clean", "-n", ...flags, "--", ...paths], { cwd, timeoutMs: 15000 });
     if (run.exitCode !== 0) {
@@ -574,12 +622,12 @@ async function measureGit($, risk, cwd) {
     };
   }
   // status and diff run a file's filter. One from the person's own config, such as Git LFS, is theirs.
-  const filters = await $.process.run([...GIT, "config", "--show-scope", "--includes", "--get-regexp", "^filter\\..*\\.(clean|process)$"], { cwd, timeoutMs: 10000 });
-  const hasNone = filters.exitCode === 1;
-  if (!hasNone && (filters.exitCode !== 0 || /^(?:local|worktree)\t/m.test(filters.stdout))) {
+  const config = await $.process.run([...GIT, "config", "--show-scope", "--includes", "--get-regexp", "^(filter\\..*\\.(clean|process)|submodule\\.recurse)$"], { cwd, timeoutMs: 10000 });
+  const hasNone = config.exitCode === 1;
+  if (!hasNone && (config.exitCode !== 0 || /^(?:local|worktree)\tfilter\./m.test(config.stdout))) {
     return { summary: `run ${risk.label} (could not measure it)`, lines: [], note: "This repository sets a git filter of its own, or its config can't be read. Measuring could run that filter before you answer." };
   }
-  // A submodule has a config of its own, and neither command changes the files in one.
+  // A submodule has a config of its own, so looking inside one could run what it names.
   const status = await $.process.run([...GIT, "status", "--porcelain", "--ignore-submodules=all"], { cwd, timeoutMs: 15000 });
   if (status.exitCode !== 0) {
     return { summary: `${risk.label} (not a git repo here?)`, lines: [], note: status.stderr.trim().slice(0, 200) };
@@ -588,12 +636,25 @@ async function measureGit($, risk, cwd) {
   // reset --hard drops staged and unstaged changes; checkout -- . drops unstaged ones.
   const lost = risk.kind === "git-reset" ? rows : rows.filter((l) => l[1] !== " ");
   const stat = await $.process.run([...GIT, "diff", "--shortstat", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", risk.kind === "git-reset" ? "HEAD" : "--"], { cwd, timeoutMs: 15000 });
+  const here = lost.length === 0 ? "" : `discard uncommitted changes in ${lost.length} ${lost.length === 1 ? "file" : "files"}`;
+  const inSubmodules = recurses(risk, config.stdout) ? "discard any uncommitted changes in submodules (could not measure those)" : "";
   return {
-    summary: lost.length === 0 ? "discard nothing: no uncommitted changes" : `discard uncommitted changes in ${lost.length} ${lost.length === 1 ? "file" : "files"}`,
+    summary: [here, inSubmodules].filter(Boolean).join(" and ") || "discard nothing: no uncommitted changes",
     lines: lost.slice(0, LIST_MAX).map((l) => `${l.slice(0, 2)} ${l.slice(3)}`),
     more: Math.max(0, lost.length - LIST_MAX),
     note: stat.stdout.trim() !== "" ? `${stat.stdout.trim()}. Uncommitted changes can't be recovered.` : "From git status --porcelain.",
   };
+}
+
+/** Whether git would also reset the files in submodules. A flag beats `git -c`, which beats the config. */
+function recurses({ args, options }, config) {
+  const end = args.indexOf("--");
+  const flag = args.slice(0, end === -1 ? args.length : end).filter((a) => /^--(?:no-)?recurse/.test(a)).pop();
+  if (flag !== undefined) {
+    return !flag.startsWith("--no-");
+  }
+  const settings = [...`${config}\n${options.join("\n")}`.matchAll(/submodule\.recurse(?:[ =](.*))?$/gim)];
+  return settings.length > 0 && !/^(?:false|no|off|0|)$/i.test(settings.pop()[1] ?? "true");
 }
 
 async function measurePush($, risk, cwd) {

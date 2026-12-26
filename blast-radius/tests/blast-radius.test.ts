@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 // Stands in for the engine. `pane: false` is a session with no screen to draw on
 // (`claude -p`, an SDK host), where `$.ui.open` with focus is refused.
-function engine(on, { pane = false, answer = 'Proceed', measured = '1 4096 1\nbuild/a.txt', filters = '' } = {}) {
+function engine(on, { pane = false, answer = 'Proceed', measured = '1 4096 1\nbuild/a.txt', filters = '', status = ' M src/app.ts\n' } = {}) {
   const seen = { ran: [], asked: [], measuring: [] }
   let now = 0
   on('session.cwd', () => ({ value: '/work' }))
@@ -11,7 +11,7 @@ function engine(on, { pane = false, answer = 'Proceed', measured = '1 4096 1\nbu
     if (argv.includes('config')) {
       return { value: { exitCode: filters === '' ? 1 : 0, stdout: filters, stderr: '' } }
     }
-    const stdout = argv.includes('status') ? ' M src/app.ts\n' : argv[0] === 'git' ? '' : measured
+    const stdout = argv.includes('status') ? status : argv[0] === 'git' ? '' : measured
     return { value: { exitCode: 0, stdout, stderr: '' } }
   })
   on('clock.now', () => ({ value: (now += 6 * 60 * 1000) })) // two polls pass the 10 minute limit
@@ -108,6 +108,46 @@ test("measures with a filter from the person's own config", async ($, on) => {
   expect(seen.asked[0].question).toMatch(/in 1 file/)
 })
 
+for (const [command, config] of [
+  ['git reset --hard --recurse-submodules', ''],
+  ['git reset --hard --recurse-sub', ''],
+  ['git -c submodule.recurse=true checkout -- .', ''],
+  ['git -c submodule.recurse restore .', ''],
+  ['git reset --hard', 'global\tsubmodule.recurse true\n'],
+  ['git checkout -- .', 'local\tsubmodule.recurse\n'],
+]) {
+  for (const status of ['', ' M src/app.ts\n']) {
+    test(`says submodules were not measured: ${command} [${config.trim()}] [${status.trim()}]`, async ($, on) => {
+      const seen = engine(on, { answer: 'Cancel', filters: config, status })
+      await $.tool.call({ tool: 'Bash', command })
+      expect(seen.asked[0].question).not.toMatch(/discard nothing/)
+      expect(seen.asked[0].question).toMatch(/submodules \(could not measure/)
+    })
+  }
+}
+
+for (const [command, config] of [
+  ['git reset --hard', ''],
+  ['git reset --hard', 'global\tsubmodule.recurse true\nlocal\tsubmodule.recurse false\n'],
+  ['git -c submodule.recurse=true reset --hard --no-recurse-submodules', ''],
+]) {
+  test(`says nothing of submodules git would leave alone: ${command} [${config.trim()}]`, async ($, on) => {
+    const seen = engine(on, { answer: 'Cancel', filters: config, status: '' })
+    await $.tool.call({ tool: 'Bash', command })
+    expect(seen.asked[0].question).toMatch(/discard nothing/)
+    expect(seen.asked[0].question).not.toMatch(/submodules \(/)
+  })
+}
+
+for (const [flags, isTwice] of [['-ffd', true], ['-f -d --force', true], ['-fd', false]]) {
+  test(`git clean ${flags}: the dry run ${isTwice ? 'counts' : 'skips'} nested repositories`, async ($, on) => {
+    const seen = engine(on, { answer: 'Cancel' })
+    await $.tool.call({ tool: 'Bash', command: `git clean ${flags}` })
+    expect(seen.measuring[0].includes('-ff')).toBe(isTwice)
+    expect(seen.measuring[0]).toContain('-n')
+  })
+}
+
 for (const command of [
   'rm "a&b" -rf',
   "rm 'a;b' -rf",
@@ -120,6 +160,17 @@ for (const command of [
   "ls # it's\nrm -rf build",
   "printf $'it\\'s' && rm -rf build",
   'echo "oops && ls',
+  'git commit -m "`rm -rf build`"',
+  'echo `rm -rf build`',
+  'gh pr comment -b "`echo \\`rm -rf build\\``"',
+  'git commit -m "an odd ` here"',
+  "grep \\$'a\\' f; rm -rf build # '", // \$ is a plain character, so the quote ends at \'
+  "grep $$'a\\' f; rm -rf build # '", // bash and zsh disagree on where this quote ends
+  'cat <<EOF > note\nsee $(rm -rf build)\nEOF',
+  'cat <<EOF > note\nit\'s "`rm -rf build`"\nEOF',
+  'echo $((1<<2))\nrm \\\n -rf build',
+  '((x=1<<2))\nrm \\\n -rf build',
+  'cat <<E"O"F\nhi\nEOF\nrm \\\n -rf build',
 ]) {
   test(`holds: ${JSON.stringify(command)}`, async ($, on) => {
     const seen = engine(on, { answer: 'Cancel' })
@@ -135,6 +186,11 @@ for (const command of [
   'echo "rm -rf build"',
   'ls "a & b"',
   `git commit -m "$(cat <<'EOF'\nIt's a "fix" (really); done\nEOF\n)"`,
+  "git commit -m 'run `rm -rf build`'",
+  "cat <<'EOF' > note\nit's `rm -rf build`, $(rm -rf build)\nEOF",
+  'cat <<\\EOF > note\nsee $(rm -rf build)\nEOF',
+  'cat <<EOF > note\nit\'s \\`rm -rf build\\` "\nEOF',
+  'echo "`date`" `pwd` $((1<<2))',
 ]) {
   test(`does not hold text that only names a command: ${JSON.stringify(command)}`, async ($, on) => {
     const seen = engine(on, { answer: 'Cancel' })
