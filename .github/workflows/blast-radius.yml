@@ -1,0 +1,45 @@
+name: blast-radius
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blast-radius-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The Claude Code release whose `claude plugin` commands these steps use.
+  CLAUDE_CODE_VERSION: 2.1.294
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: blast-radius
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      # The plugin has no package.json: its checks are Claude Code's own. A
+      # typecheck is not run here. It needs the claude-code type declarations,
+      # which Claude Code writes to .claude-plugin/types/ when a session loads
+      # the plugin, and that directory is not committed.
+
+      - name: Install Claude Code
+        run: npm install --global "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+
+      - name: Validate the plugin
+        run: claude plugin validate --strict .
+
+      - name: Plugin tests
+        run: claude plugin test
