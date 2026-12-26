@@ -73,8 +73,9 @@ export function register(on) {
       } catch {
         // No screen to draw on. If asking fails too, the outer catch refuses.
         mine.where = "ask";
-        const answer = await $.ui.ask(question(mine), { header: "Blast Radius", options: ["Cancel", "Proceed"] });
-        mine.decision = { Proceed: "proceed", Cancel: "cancel" }[answer] ?? "other";
+        const text = question(mine);
+        const answer = text === null ? null : await $.ui.ask(text, { header: "Blast Radius", options: ["Cancel", "Proceed"] });
+        mine.decision = text === null ? "long" : { Proceed: "proceed", Cancel: "cancel" }[answer] ?? "other";
         detail = answer;
       }
       $.ui.invalidate("ui.render");
@@ -122,10 +123,16 @@ export function register(on) {
       other: `the user answered "${detail}"`,
       error: `Blast Radius hit an error while holding it (${detail})`,
     }[decision] ?? "no answer was recorded";
+    if (decision === "long") {
+      return { deny: `Blast Radius held this command and did not run it: it is too long to show the user in full. It would have: ${summary}. Split it into shorter commands, so the user can read each one.` };
+    }
     return {
       deny: `Blast Radius held this command and did not run it: ${why}. It would have: ${summary}. Do not retry it unless the user asks you to.`,
     };
-  });
+  }).catch(($, e, next) =>
+    // Without this, Claude Code skips a hook that throws, and the command runs unheld.
+    next.called ? next(e) : { deny: "Blast Radius failed while reading this command, so it was not run. Do not retry it unless the user asks you to." },
+  );
 
   on("ui.render", { component: "Pane" }, ($, e, next) => {
     if (e.requestId !== PANE_ID || held === null || held.report === null) {
@@ -158,23 +165,16 @@ function combine(reports) {
 
 // $.ui.ask refuses a question over about 2,000 characters.
 const QUESTION_MAX = 1900;
-// Longer than this, a command could push the pane's buttons out of view.
-const PANE_COMMAND_MAX = 1000;
 
-/** Cuts the middle out of a text that is too long, and says so. */
-function clip(text, max) {
-  if (text.length <= max) {
-    return text;
-  }
-  const half = Math.floor((max - 40) / 2);
-  return `${text.slice(0, half)}\n[... ${text.length - 2 * half} characters not shown ...]\n${text.slice(-half)}`;
-}
-
-/** The report as one question, for a session with no screen to draw it on. */
+/**
+ * The report as one question, for a session with no screen to draw it on. Only the file list is ever
+ * left out to make it fit; null when the command and its risks don't fit without it.
+ */
 function question({ command, report }) {
   const more = report.more ? [`+ ${report.more} more`] : [];
-  const about = clip([`This would ${report.summary}.`, ...report.lines, ...more, report.note, "Run it?"].filter(Boolean).join("\n"), QUESTION_MAX - 600);
-  return `${clip(command, QUESTION_MAX - about.length - 1)}\n${about}`;
+  const unlisted = `${report.lines.length + (report.more ?? 0)} paths not listed`;
+  const ask = (list) => [command, `This would ${report.summary}.`, ...list, report.note, "Run it?"].filter(Boolean).join("\n");
+  return [ask([...report.lines, ...more]), ask([unlisted])].find((text) => text.length <= QUESTION_MAX) ?? null;
 }
 
 // ---- What counts as risky -------------------------------------------------
@@ -192,13 +192,131 @@ function joinDir(dir, arg) {
   return dir ? `${dir}/${arg}` : arg;
 }
 
+// What separates two commands. An & in a redirect (2>&1, &>) doesn't.
+const SEPARATOR = /&&|\|\||;|\||\n|(?<![<>])&(?!>)/;
+const SEPARATOR_HERE = new RegExp(SEPARATOR.source, "y");
+const HEREDOC_HERE = /<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([^\s;&|<>()'"\\]+))/y;
+const SINGLE_QUOTED_HERE = /'[^']*'/y;
+const ANSI_QUOTED_HERE = /'(?:[^'\\]|\\[^])*'/y; // the '...' of $'...', where \' doesn't close it
+
+/** What a sticky regex matches at one place in the text, or undefined. */
+function matchAt(regex, text, at) {
+  regex.lastIndex = at;
+  return regex.exec(text) ?? undefined;
+}
+
+/**
+ * The commands in `command`, split where the shell would split them: not inside quotes. The commands
+ * in a $( ... ) are split out too. `asides` are here-document lines and comments. `isClosed` is false
+ * when a quote or a $( has no end, so the split can't be trusted.
+ */
+function split(command) {
+  const segments = [];
+  const asides = [];
+  const outer = []; // the levels around the $( ... ) being read; each has quotes of its own
+  let level = { text: "", isQuoted: false, parens: 0, from: 0 };
+  let heredocs = []; // here-documents that start at the next line
+  let i = 0;
+  while (i < command.length) {
+    const char = command[i];
+    const pair = command.slice(i, i + 2);
+    let taken = char;
+    if (char === "\\") {
+      taken = pair;
+      level.text += pair === "\\\n" ? "" : pair; // a backslash at a line's end joins the lines
+    } else if (pair === "$(") {
+      taken = pair;
+      outer.push(level);
+      level = { text: "", isQuoted: false, parens: 0, from: segments.length };
+    } else if (char === '"') {
+      level.isQuoted = !level.isQuoted;
+      level.text += char;
+    } else if (level.isQuoted) {
+      level.text += char;
+    } else if (char === "'") {
+      const quoted = matchAt(level.text.endsWith("$") ? ANSI_QUOTED_HERE : SINGLE_QUOTED_HERE, command, i);
+      if (quoted === undefined) {
+        return { segments, asides, isClosed: false };
+      }
+      taken = quoted[0];
+      level.text += taken;
+    } else if (char === "#" && /(?:^|\s)$/.test(level.text)) {
+      taken = command.slice(i).match(/^[^\n]*/)[0];
+      asides.push(taken.slice(1));
+    } else if (pair === "<<") {
+      const isHereString = command[i + 2] === "<";
+      const heredoc = isHereString ? undefined : matchAt(HEREDOC_HERE, command, i);
+      if (heredoc !== undefined) {
+        heredocs.push({ isIndented: heredoc[1] !== "", end: heredoc[2] ?? heredoc[3] ?? heredoc[4] });
+      }
+      taken = heredoc?.[0] ?? (isHereString ? "<<<" : pair);
+      level.text += taken;
+    } else if (char === ")" && level.parens === 0 && outer.length > 0) {
+      segments.push(level.text);
+      // Read as a ( subshell ), so a cd inside it doesn't outlive it.
+      segments[level.from] = `(${segments[level.from]}`;
+      segments[segments.length - 1] += " )";
+      level = outer.pop();
+      level.text += "$()";
+    } else {
+      const separator = matchAt(SEPARATOR_HERE, command, i)?.[0];
+      if (separator !== undefined) {
+        segments.push(level.text);
+        level.text = "";
+        taken = separator;
+      } else {
+        level.parens = Math.max(0, level.parens + (char === "(" ? 1 : char === ")" ? -1 : 0));
+        level.text += char;
+      }
+    }
+    i += taken.length;
+    if (taken === "\n" && !level.isQuoted) {
+      for (const { isIndented, end } of heredocs) {
+        let line;
+        while (i < command.length && line !== end) {
+          const raw = command.slice(i).match(/^[^\n]*/)[0];
+          i += raw.length + 1;
+          line = isIndented ? raw.replace(/^\t+/, "") : raw;
+          if (line !== end) {
+            asides.push(raw);
+          }
+        }
+      }
+      heredocs = [];
+    }
+  }
+  segments.push(level.text);
+  return { segments, asides, isClosed: !level.isQuoted && outer.length === 0 };
+}
+
+// Commands that never run what is in their quotes, such as a commit message.
+const KEEPS_TEXT = /^[\s({]*(?:gh|grep|rg|git(?:\s+-C\s+\S+)?\s+(?:commit|tag|log|grep))\s/;
+// Commands that do run it.
+const RUNS_TEXT = /\b(?:sh|bash|zsh|dash|ksh|eval|ssh|su|xargs)\b/;
+
+/** Risks named in text that may or may not run, so they are held but not measured. */
+function classifyText(text) {
+  const parts = text.split(SEPARATOR);
+  if (RUNS_TEXT.test(text)) {
+    parts.push(...text.split(/["']/).slice(1).flatMap((part) => part.split(SEPARATOR)));
+  }
+  const risks = parts.map((part) => classifySegment(part, null, [])).filter((risk) => risk !== null && risk.cd === undefined);
+  const labels = risks.map((risk) => [risk.label, ...(risk.targets ?? [])].join(" "));
+  return [...new Set(labels)].map((label) => ({ kind: "unread", label, dir: null }));
+}
+
 /** Every risky segment of a shell command, in order. */
 function classify(command) {
+  const { segments, asides, isClosed } = split(command);
+  if (!isClosed) {
+    const named = classifyText(command);
+    return named.length > 0 ? named : [{ kind: "unread", label: "a command with an unmatched quote", dir: null }];
+  }
   let dir = null; // where a `cd` earlier on the line moved to; null means the session folder
   const scopes = []; // dir to restore when a ( subshell ) closes
   const pushed = []; // pushd stack, for popd
   const risks = [];
-  for (const raw of command.split(/&&|\|\||;|\||\n|(?<![<>])&(?!>)/)) {
+  for (const raw of segments) {
     const opens = (raw.match(/^\s*\(+/)?.[0].trim().length) ?? 0;
     // Trailing redirects and & don't hide a closing ) : `(cd sub && make) > log`.
     const tail = raw.replace(/(?:\s*(?:\d*>>?|&>>?|<)\s*\S+|\s*&)+\s*$/, "");
@@ -211,12 +329,14 @@ function classify(command) {
       dir = risk.cd; // a cd, pushd or popd moved the folder
     } else if (risk !== null) {
       risks.push(risk);
+    } else if (/["']/.test(raw) && !KEEPS_TEXT.test(raw)) {
+      risks.push(...classifyText(raw));
     }
     for (let k = 0; k < closes && scopes.length > 0; k += 1) {
       dir = scopes.pop(); // a cd inside ( ... ) doesn't outlive it
     }
   }
-  return risks;
+  return [...risks, ...asides.flatMap(classifyText)];
 }
 
 // Words that can come before the real command without changing what it does.
@@ -351,6 +471,9 @@ async function measure($, risk, cwd) {
     if (risk.kind === "rm") {
       return await measureRm($, risk, cwd);
     }
+    if (risk.kind === "unread") {
+      return { summary: `run ${risk.label} (could not measure it)`, lines: [], note: "It is in quotes, a here-document or a comment, so it may be only text." };
+    }
     if (risk.kind === "migrate") {
       return { summary: `run ${risk.label} (pending migrations not listed)`, lines: [], note: "Listing them would run the project's own code before you answer." };
     }
@@ -407,9 +530,9 @@ async function measureRm($, risk, cwd) {
   };
 }
 
-// A repo's own config can name programs for git to run. These turn off the ones a measuring
-// command would start. Clean filters can't be turned off this way.
-const GIT = ["git", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false"];
+// A repo's own hooks and config can name programs for git to run. These turn off the ones a
+// measuring command would start. Filters can't be turned off this way: measureGit looks for them.
+const GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "log.showSignature=false"];
 
 async function measureGit($, risk, cwd) {
   if (risk.kind === "git-push-force") {
@@ -450,14 +573,21 @@ async function measureGit($, risk, cwd) {
       note: "From git clean -n. Untracked files are not in git, so they can't be recovered.",
     };
   }
-  const status = await $.process.run([...GIT, "status", "--porcelain"], { cwd, timeoutMs: 15000 });
+  // status and diff run a file's filter. One from the person's own config, such as Git LFS, is theirs.
+  const filters = await $.process.run([...GIT, "config", "--show-scope", "--includes", "--get-regexp", "^filter\\..*\\.(clean|process)$"], { cwd, timeoutMs: 10000 });
+  const hasNone = filters.exitCode === 1;
+  if (!hasNone && (filters.exitCode !== 0 || /^(?:local|worktree)\t/m.test(filters.stdout))) {
+    return { summary: `run ${risk.label} (could not measure it)`, lines: [], note: "This repository sets a git filter of its own, or its config can't be read. Measuring could run that filter before you answer." };
+  }
+  // A submodule has a config of its own, and neither command changes the files in one.
+  const status = await $.process.run([...GIT, "status", "--porcelain", "--ignore-submodules=all"], { cwd, timeoutMs: 15000 });
   if (status.exitCode !== 0) {
     return { summary: `${risk.label} (not a git repo here?)`, lines: [], note: status.stderr.trim().slice(0, 200) };
   }
   const rows = status.stdout.split("\n").filter((l) => l.length > 3 && !l.startsWith("??"));
   // reset --hard drops staged and unstaged changes; checkout -- . drops unstaged ones.
   const lost = risk.kind === "git-reset" ? rows : rows.filter((l) => l[1] !== " ");
-  const stat = await $.process.run([...GIT, "diff", "--shortstat", risk.kind === "git-reset" ? "HEAD" : "--"], { cwd, timeoutMs: 15000 });
+  const stat = await $.process.run([...GIT, "diff", "--shortstat", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", risk.kind === "git-reset" ? "HEAD" : "--"], { cwd, timeoutMs: 15000 });
   return {
     summary: lost.length === 0 ? "discard nothing: no uncommitted changes" : `discard uncommitted changes in ${lost.length} ${lost.length === 1 ? "file" : "files"}`,
     lines: lost.slice(0, LIST_MAX).map((l) => `${l.slice(0, 2)} ${l.slice(3)}`),
@@ -540,7 +670,6 @@ function draw(t, state) {
     paddingX: 1,
     children: [
       Text({ key: "title", bold: true, color: "yellow", children: `⚠ Blast Radius · ${state.label}` }),
-      Text({ key: "cmd", children: [Text({ dimColor: true, children: "Command  " }), Text({ bold: true, children: clip(state.command, PANE_COMMAND_MAX) })], wrap: "wrap" }),
       Text({ key: "sum", children: [Text({ dimColor: true, children: "Would    " }), Text({ color: "red", bold: true, children: report.summary })] }),
       Box({ key: "list", flexDirection: "column", marginTop: 1, children: list }),
       report.note ? Text({ key: "note", dimColor: true, italic: true, children: report.note, wrap: "wrap" }) : null,
@@ -554,6 +683,8 @@ function draw(t, state) {
           Text({ key: "hint", dimColor: true, children: "Claude is waiting on your answer" }),
         ],
       }),
+      // Last, and never cut: a long one runs on below the buttons, where the pane scrolls.
+      Box({ key: "cmd", marginTop: 1, children: Text({ children: [Text({ dimColor: true, children: "Command  " }), Text({ bold: true, children: state.command })], wrap: "wrap" }) }),
     ],
   });
 }

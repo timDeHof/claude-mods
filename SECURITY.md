@@ -14,7 +14,7 @@ Only the latest commit on `main` is supported. Earlier tagged releases get no fi
 
 No mod calls the network itself. Four mods run other programs:
 
-- `blast-radius` runs `bash`, `find`, `du` and `git` to measure what a held command would change, before you answer. It turns off the `fsmonitor` program a repository's git config can name, but a clean filter set there can still run.
+- `blast-radius` runs `bash`, `find`, `du` and `git` to measure what a held command would change, before you answer. It does not run the hooks, `fsmonitor` program or filters that a repository sets for itself. A filter from your own git config, such as Git LFS, can run.
 - `verification-ledger` runs `git` to read the working tree, and runs your project's own package scripts (`npm`, `pnpm`, `yarn` or `bun`, as `run <script>`) in a directory you approved.
 - `ticket-focus` runs your own `gh` to read an issue.
 - `tim-says-done` runs `afplay` to play a sound.

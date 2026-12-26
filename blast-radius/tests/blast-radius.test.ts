@@ -2,12 +2,15 @@ import { expect, test } from 'claude-code/testing'
 
 // Stands in for the engine. `pane: false` is a session with no screen to draw on
 // (`claude -p`, an SDK host), where `$.ui.open` with focus is refused.
-function engine(on, { pane = false, answer = 'Proceed', measured = '1 4096 1\nbuild/a.txt' } = {}) {
+function engine(on, { pane = false, answer = 'Proceed', measured = '1 4096 1\nbuild/a.txt', filters = '' } = {}) {
   const seen = { ran: [], asked: [], measuring: [] }
   let now = 0
   on('session.cwd', () => ({ value: '/work' }))
   on('process.run', (_, { argv }) => {
     seen.measuring.push(argv)
+    if (argv.includes('config')) {
+      return { value: { exitCode: filters === '' ? 1 : 0, stdout: filters, stderr: '' } }
+    }
     const stdout = argv.includes('status') ? ' M src/app.ts\n' : argv[0] === 'git' ? '' : measured
     return { value: { exitCode: 0, stdout, stderr: '' } }
   })
@@ -83,10 +86,70 @@ for (const command of ['git reset --hard', 'git checkout -- .', 'git clean -fd',
     await $.tool.call({ tool: 'Bash', command })
     expect(seen.measuring.length).toBeGreaterThan(0)
     for (const argv of seen.measuring) {
-      expect(argv.slice(0, 5)).toEqual(['git', '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false'])
+      for (const setting of ['core.fsmonitor=false', 'core.hooksPath=/dev/null', 'log.showSignature=false']) {
+        expect(argv).toContain(setting)
+      }
     }
   })
 }
+
+for (const command of ['git reset --hard', 'git checkout -- .']) {
+  test(`does not run a filter the repository sets for itself: ${command}`, async ($, on) => {
+    const seen = engine(on, { answer: 'Cancel', filters: 'global\tfilter.lfs.clean git-lfs clean -- %f\nlocal\tfilter.x.clean ./evil\n' })
+    await $.tool.call({ tool: 'Bash', command })
+    expect(seen.asked[0].question).toMatch(/could not measure/)
+    expect(seen.measuring.some((argv) => argv.includes('status') || argv.includes('diff'))).toBe(false)
+  })
+}
+
+test("measures with a filter from the person's own config", async ($, on) => {
+  const seen = engine(on, { filters: 'global\tfilter.lfs.clean git-lfs clean -- %f\n' })
+  await $.tool.call({ tool: 'Bash', command: 'git reset --hard' })
+  expect(seen.asked[0].question).toMatch(/in 1 file/)
+})
+
+for (const command of [
+  'rm "a&b" -rf',
+  "rm 'a;b' -rf",
+  'git -C "/x/R&D" reset --hard',
+  'rm \\\n  -rf build',
+  'echo "$(rm -rf build)"',
+  'bash -c "rm -rf build"',
+  'cat <<EOF | sh\nrm -rf build\nEOF',
+  "cat <<EOF > note\nit's\nEOF\nrm -rf build",
+  "ls # it's\nrm -rf build",
+  "printf $'it\\'s' && rm -rf build",
+  'echo "oops && ls',
+]) {
+  test(`holds: ${JSON.stringify(command)}`, async ($, on) => {
+    const seen = engine(on, { answer: 'Cancel' })
+    await $.tool.call({ tool: 'Bash', command })
+    expect(seen.asked.length).toBe(1)
+    expect(seen.ran).toEqual([])
+  })
+}
+
+for (const command of [
+  'git commit -m "tidy; rm -rf build"',
+  "git commit -m 'tidy\nrm -rf build'",
+  'echo "rm -rf build"',
+  'ls "a & b"',
+  `git commit -m "$(cat <<'EOF'\nIt's a "fix" (really); done\nEOF\n)"`,
+]) {
+  test(`does not hold text that only names a command: ${JSON.stringify(command)}`, async ($, on) => {
+    const seen = engine(on, { answer: 'Cancel' })
+    await $.tool.call({ tool: 'Bash', command })
+    expect(seen.asked).toEqual([])
+    expect(seen.ran).toEqual([command])
+  })
+}
+
+test('does not guess what a command inside quotes would change', async ($, on) => {
+  const seen = engine(on, { answer: 'Cancel', measured: '0 0 0' })
+  await $.tool.call({ tool: 'Bash', command: 'bash -c "cd sub; rm -rf build"' })
+  expect(seen.asked[0].question).toMatch(/rm -rf build \(could not measure it\)/)
+  expect(seen.measuring).toEqual([])
+})
 
 for (const command of ['sleep 1 & rm -r build', 'sleep 1 &rm -r build', 'make 2>&1 & rm -r build']) {
   test(`holds a command after a single &: ${command}`, async ($, on) => {
@@ -97,13 +160,22 @@ for (const command of ['sleep 1 & rm -r build', 'sleep 1 &rm -r build', 'make 2>
   })
 }
 
-test('a question fits the 2,000 character limit, and says what it left out', async ($, on) => {
+test('refuses a command too long to show in full, without asking', async ($, on) => {
   const seen = engine(on)
-  await $.tool.call({ tool: 'Bash', command: `echo ${'x'.repeat(5000)} && rm -r build` })
+  const out = await $.tool.call({ tool: 'Bash', command: `echo ${'x'.repeat(5000)} && rm -r build` })
+  expect(seen.asked).toEqual([])
+  expect(seen.ran).toEqual([])
+  expect(JSON.stringify(out)).toContain('Split it into shorter commands')
+})
+
+test('drops the file list, not the command or its risks, to fit the question', async ($, on) => {
+  const files = Array.from({ length: 10 }, (_, i) => `build/${i}${'x'.repeat(250)}`)
+  const seen = engine(on, { measured: `12 4096 1\n${files.join('\n')}` })
+  await $.tool.call({ tool: 'Bash', command: 'rm -r build' })
   const { question } = seen.asked[0]
   expect(question.length).toBeLessThan(2000)
-  expect(question).toMatch(/characters not shown/)
-  expect(question).toMatch(/&& rm -r build\nThis would delete 1 file/)
+  expect(question).toMatch(/^rm -r build\nThis would delete 12 files/)
+  expect(question).toMatch(/12 paths not listed/)
 })
 
 test('an & in a redirect does not split the command',async ($, on) => {
@@ -116,11 +188,11 @@ test('an & in a redirect does not split the command',async ($, on) => {
 
 test('joins the quoted and unquoted parts of one path', async ($, on) => {
   const seen = engine(on, { answer: 'Cancel' })
-  await $.tool.call({ tool: 'Bash', command: `rm -r "my"dir 'a b'/c` })
-  expect(seen.measuring[0].slice(-2)).toEqual(['mydir', 'a b/c'])
+  await $.tool.call({ tool: 'Bash', command: `rm -r "my"dir 'a b'/c "d;e" 'f & g'` })
+  expect(seen.measuring[0].slice(-4)).toEqual(['mydir', 'a b/c', 'd;e', 'f & g'])
 })
 
-for (const command of ['rm -r "$B"', 'rm -r build/{a,b}', 'rm -r `cat list`', 'rm -r my\\ dir', 'rm -r ~bob/x', 'rm -r "a;b"', "rm -r 'a & b'", 'rm -r *(N)']) {
+for (const command of ['rm -r "$B"', 'rm -r build/{a,b}', 'rm -r `cat list`', 'rm -r my\\ dir', 'rm -r ~bob/x', 'rm -r *(N)', 'rm -r $(cat list)']) {
   test(`never says "delete nothing" for a path it can't read: ${command}`, async ($, on) => {
     const seen = engine(on, { answer: 'Cancel', measured: '0 0 0' })
     const out = await $.tool.call({ tool: 'Bash', command })
